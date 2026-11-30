@@ -1,0 +1,61 @@
+{
+  "manifest_version": 3,
+  "name": "Qwerty",
+  "version": "0.1.0",
+  "description": "AI-native YouTube lecture notebook, screenshot capture, and searchable Web PDF exporter.",
+  "icons": {
+    "128": "icon128.png"
+  },
+  "permissions": [
+    "activeTab",
+    "storage",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "action": {
+    "default_title": "Qwerty Settings",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "128": "icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background/index.ts",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "src/content/index.tsx"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "manual-snap": {
+      "suggested_key": {
+        "default": "Alt+S"
+      },
+      "description": "Capture a manual timestamped screenshot from the active YouTube lecture"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/notes/notes.html",
+        "assets/*.woff2",
+        "assets/*.woff",
+        "assets/*.ttf"
+      ],
+      "matches": [
+        "https://www.youtube.com/*"
+      ]
+    }
+  ]
+}

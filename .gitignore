@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+.pnpm-store/
+
+# Build & Chrome Extension Output
+dist/
+dist-ssr/
+build/
+.vite/
+*.tsbuildinfo
+*.crx
+*.pem
+*.zip
+
+# Environment & Local Secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs, Tests & Caches
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+.eslintcache
+coverage/
+
+# Editors & OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
