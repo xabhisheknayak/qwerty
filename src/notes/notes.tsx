@@ -1,20 +1,276 @@
-import { StrictMode } from "react";
+import "katex/dist/katex.min.css";
+import { BookOpen, Download, ExternalLink, Printer } from "lucide-react";
+import { StrictMode, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../index.css";
+import { getLecture } from "../lib/db";
+import { lectureToMarkdown, renderMarkdownWithKatex } from "../lib/markdown";
+import type { LectureRecord } from "../types/qwerty";
 
-/**
- * Wave 0 placeholder printable notes viewer root.
- * Implemented in Wave 1D (`src/notes/notes.tsx`).
- */
-function NotesPlaceholder() {
-  return <main className="p-6 text-slate-900">Qwerty Lecture Notes</main>;
+function toSafeFilename(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return `${slug || "qwerty-lecture-notes"}.md`;
+}
+
+function toSafeHttpUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore malformed URLs.
+  }
+  return null;
+}
+
+function NotesApp() {
+  const videoId = useMemo(
+    () => new URLSearchParams(window.location.search).get("videoId")?.trim() ?? "",
+    []
+  );
+
+  const [lecture, setLecture] = useState<LectureRecord | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!videoId) {
+      setLoading(false);
+      return;
+    }
+
+    void (async () => {
+      try {
+        const record = await getLecture(videoId);
+        if (!cancelled) {
+          setLecture(record ?? null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error ? err.message : "Failed to load lecture from storage."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
+  useEffect(() => {
+    if (lecture?.videoTitle) {
+      document.title = `${lecture.videoTitle} — Qwerty Notes`;
+    }
+  }, [lecture]);
+
+  const handleDownloadMarkdown = () => {
+    if (!lecture) return;
+    const md = lectureToMarkdown(lecture);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = toSafeFilename(lecture.videoTitle);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  if (loading) {
+    return (
+      <main className="mx-auto max-w-4xl p-8 text-sm text-slate-600">
+        Loading lecture study guide...
+      </main>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <main className="mx-auto max-w-2xl p-10 text-center">
+        <h1 className="text-xl font-bold text-slate-900">Unable to Load Notes</h1>
+        <p className="mt-2 text-sm text-rose-600">{loadError}</p>
+      </main>
+    );
+  }
+
+  if (!videoId || !lecture) {
+    return (
+      <main className="mx-auto max-w-2xl p-10 text-center">
+        <h1 className="text-xl font-bold text-slate-900">Lecture Not Found</h1>
+        <p className="mt-2 text-sm text-slate-600">
+          {videoId
+            ? `No saved Qwerty notebook was found for video ID "${videoId}".`
+            : "Missing videoId query parameter."}
+        </p>
+      </main>
+    );
+  }
+
+  const safeVideoUrl = toSafeHttpUrl(lecture.videoUrl);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="no-print sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-6 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
+              Q
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-slate-900">
+                {lecture.videoTitle}
+              </p>
+              <p className="text-xs text-slate-500">
+                {lecture.sections.length} sections
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadMarkdown}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download Markdown (.md)
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Save as PDF
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-4xl px-6 py-8">
+        <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
+            <BookOpen className="h-4 w-4" />
+            Qwerty Study Guide
+          </div>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
+            {lecture.videoTitle}
+          </h1>
+          {safeVideoUrl && (
+            <a
+              href={safeVideoUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+            >
+              {safeVideoUrl}
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+
+          {lecture.summary && (
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-700">
+              {lecture.summary}
+            </div>
+          )}
+        </section>
+
+        <div className="space-y-6">
+          {lecture.sections.map((section) => (
+            <section
+              key={section.id}
+              className="qwerty-print-section rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+            >
+              <div className="mb-4 flex flex-wrap items-center gap-2.5 border-b border-slate-100 pb-3">
+                <span className="rounded-md bg-indigo-50 px-2.5 py-1 font-mono text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                  [{section.timestampLabel}]
+                </span>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {section.topic}
+                </h2>
+              </div>
+
+              {section.screenshotDataUrl && (
+                <div className="mb-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
+                  <img
+                    src={section.screenshotDataUrl}
+                    alt={`${section.topic} (${section.timestampLabel})`}
+                    className="max-h-[420px] w-full object-contain"
+                  />
+                </div>
+              )}
+
+              {section.notesMarkdown && (
+                <div
+                  className="qwerty-prose text-sm text-slate-800"
+                  dangerouslySetInnerHTML={{
+                    __html: renderMarkdownWithKatex(section.notesMarkdown)
+                  }}
+                />
+              )}
+
+              {section.questions.length > 0 && (
+                <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+                  <h3 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-amber-800">
+                    Questions &amp; Solutions
+                  </h3>
+                  <div className="space-y-3">
+                    {section.questions.map((item, idx) => (
+                      <div
+                        key={`${section.id}-print-q-${idx}`}
+                        className="rounded-lg border border-amber-200/80 bg-white p-3 text-sm"
+                      >
+                        <div className="font-semibold text-slate-900">
+                          <span className="mr-1.5 text-amber-700">Q{idx + 1}:</span>
+                          <span
+                            className="qwerty-prose inline"
+                            dangerouslySetInnerHTML={{
+                              __html: renderMarkdownWithKatex(item.question)
+                            }}
+                          />
+                        </div>
+                        <div className="mt-2 border-t border-slate-100 pt-2 text-slate-700">
+                          <span className="mr-1.5 font-semibold text-emerald-700">
+                            Solution:
+                          </span>
+                          <div
+                            className="qwerty-prose mt-1"
+                            dangerouslySetInnerHTML={{
+                              __html: renderMarkdownWithKatex(item.solution)
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
+      </main>
+    </div>
+  );
 }
 
 const rootElement = document.getElementById("root");
 if (rootElement) {
   createRoot(rootElement).render(
     <StrictMode>
-      <NotesPlaceholder />
+      <NotesApp />
     </StrictMode>
   );
 }

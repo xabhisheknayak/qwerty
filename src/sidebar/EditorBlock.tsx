@@ -1,0 +1,241 @@
+import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import { Bold, Code2, Eye, Italic, List, Pencil } from "lucide-react";
+import { common, createLowlight } from "lowlight";
+import { Marked } from "marked";
+import { useEffect, useMemo, useState } from "react";
+import { renderMarkdownWithKatex } from "../lib/markdown";
+
+const lowlight = createLowlight(common);
+const plainMarked = new Marked({ gfm: true, breaks: true });
+
+interface EditorBlockProps {
+  value: string;
+  onChange: (nextMarkdown: string) => void;
+}
+
+function htmlToMarkdown(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+
+  function walk(node: Node): string {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent ?? "";
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return "";
+    }
+
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    const inner = Array.from(el.childNodes).map(walk).join("");
+
+    switch (tag) {
+      case "h1":
+        return `# ${inner.trim()}\n\n`;
+      case "h2":
+        return `## ${inner.trim()}\n\n`;
+      case "h3":
+        return `### ${inner.trim()}\n\n`;
+      case "strong":
+      case "b":
+        return `**${inner}**`;
+      case "em":
+      case "i":
+        return `*${inner}*`;
+      case "code":
+        if (el.parentElement?.tagName.toLowerCase() === "pre") {
+          return inner;
+        }
+        return `\`${inner}\``;
+      case "pre": {
+        const codeEl = el.querySelector("code");
+        const langClass = codeEl?.className.match(/language-([\w-]+)/)?.[1] ?? "";
+        const codeText = (codeEl?.textContent ?? inner).replace(/\n$/, "");
+        return `\`\`\`${langClass}\n${codeText}\n\`\`\`\n\n`;
+      }
+      case "blockquote":
+        return (
+          inner
+            .trim()
+            .split("\n")
+            .map((line) => `> ${line}`)
+            .join("\n") + "\n\n"
+        );
+      case "ul":
+        return (
+          Array.from(el.children)
+            .map((li) => `- ${walk(li).trim()}`)
+            .join("\n") + "\n\n"
+        );
+      case "ol":
+        return (
+          Array.from(el.children)
+            .map((li, idx) => `${idx + 1}. ${walk(li).trim()}`)
+            .join("\n") + "\n\n"
+        );
+      case "li":
+        return inner;
+      case "br":
+        return "\n";
+      case "p":
+        return `${inner.trim()}\n\n`;
+      default:
+        return inner;
+    }
+  }
+
+  return walk(doc.body)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function EditorBlock({ value, onChange }: EditorBlockProps) {
+  const [mode, setMode] = useState<"preview" | "rich" | "markdown">("preview");
+
+  const renderedHtml = useMemo(() => renderMarkdownWithKatex(value), [value]);
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        codeBlock: false
+      }),
+      CodeBlockLowlight.configure({
+        lowlight
+      })
+    ],
+    content: plainMarked.parse(value || "", { async: false }),
+    editorProps: {
+      attributes: {
+        class:
+          "qwerty-prose text-xs text-slate-100 bg-slate-900/90 border border-slate-700 rounded-md p-2.5 focus:border-indigo-400"
+      }
+    },
+    onUpdate: ({ editor: instance }) => {
+      onChange(htmlToMarkdown(instance.getHTML()));
+    }
+  });
+
+  useEffect(() => {
+    if (!editor || mode === "rich") return;
+    const nextHtml = plainMarked.parse(value || "", { async: false });
+    if (editor.getHTML() !== nextHtml) {
+      editor.commands.setContent(nextHtml, { emitUpdate: false });
+    }
+  }, [editor, mode, value]);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex rounded-md bg-slate-800/80 p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setMode("preview")}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+              mode === "preview"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <Eye className="h-3 w-3" />
+            Preview
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("rich")}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+              mode === "rich"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <Pencil className="h-3 w-3" />
+            Rich
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("markdown")}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+              mode === "markdown"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-300 hover:text-white"
+            }`}
+          >
+            <Code2 className="h-3 w-3" />
+            Markdown
+          </button>
+        </div>
+
+        {mode === "rich" && editor && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title="Bold"
+              onClick={() => editor.chain().focus().toggleBold().run()}
+              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
+                editor.isActive("bold") ? "bg-slate-700 text-white" : ""
+              }`}
+            >
+              <Bold className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              title="Italic"
+              onClick={() => editor.chain().focus().toggleItalic().run()}
+              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
+                editor.isActive("italic") ? "bg-slate-700 text-white" : ""
+              }`}
+            >
+              <Italic className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              title="Bullet List"
+              onClick={() => editor.chain().focus().toggleBulletList().run()}
+              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
+                editor.isActive("bulletList") ? "bg-slate-700 text-white" : ""
+              }`}
+            >
+              <List className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              title="Code Block"
+              onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
+                editor.isActive("codeBlock") ? "bg-slate-700 text-white" : ""
+              }`}
+            >
+              <Code2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {mode === "preview" && (
+        <div
+          onDoubleClick={() => setMode("rich")}
+          title="Double-click to edit"
+          className="qwerty-prose cursor-text rounded-md border border-slate-800 bg-slate-900/60 p-2.5 text-xs text-slate-200"
+          dangerouslySetInnerHTML={{
+            __html:
+              renderedHtml ||
+              '<p class="text-slate-500 italic">No notes yet. Click Rich or Markdown to write.</p>'
+          }}
+        />
+      )}
+
+      {mode === "rich" && <EditorContent editor={editor} />}
+
+      {mode === "markdown" && (
+        <textarea
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          rows={5}
+          placeholder="Write Markdown notes and LaTeX ($...$ or $$...$$)..."
+          className="w-full rounded-md border border-slate-700 bg-slate-900/90 p-2.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-400 focus:outline-none"
+        />
+      )}
+    </div>
+  );
+}

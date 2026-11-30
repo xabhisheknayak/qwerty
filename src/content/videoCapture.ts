@@ -1,0 +1,201 @@
+import { formatTimestamp } from "../lib/time";
+import type {
+  CaptureBridge,
+  CaptureFrameResult,
+  LectureSection
+} from "../types/qwerty";
+
+export { formatTimestamp };
+
+const SEEK_TIMEOUT_MS = 5000;
+const READY_STATE_POLL_MAX_MS = 2000;
+const SETTLE_DELAY_MS = 350;
+const MAX_CAPTURE_WIDTH = 1280;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Extracts the YouTube `v` query parameter from a watch URL search string.
+ */
+export function getVideoId(
+  search: string = typeof window !== "undefined" ? window.location.search : ""
+): string | null {
+  const value = new URLSearchParams(search).get("v")?.trim();
+  return value ? value : null;
+}
+
+function getYouTubeVideoElement(): HTMLVideoElement {
+  const video =
+    document.querySelector<HTMLVideoElement>("video.html5-main-video") ??
+    document.querySelector<HTMLVideoElement>("video");
+
+  if (!video) {
+    throw new Error("Could not find an active YouTube <video> element on this page.");
+  }
+  return video;
+}
+
+function clampVideoTime(video: HTMLVideoElement, seconds: number): number {
+  const safeSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  if (Number.isFinite(video.duration) && video.duration > 0) {
+    return Math.min(safeSeconds, Math.max(0, video.duration - 0.1));
+  }
+  return safeSeconds;
+}
+
+/**
+ * Seeks the active YouTube player to `seconds`.
+ */
+export function seekVideoTo(seconds: number): void {
+  const video = getYouTubeVideoElement();
+  video.currentTime = clampVideoTime(video, seconds);
+}
+
+/**
+ * Draws the current decoded `<video>` frame onto an offscreen canvas and returns
+ * a 0.75-quality JPEG data URL plus timestamp metadata.
+ */
+export async function captureCurrentFrame(): Promise<CaptureFrameResult> {
+  const video = getYouTubeVideoElement();
+  if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+    throw new Error("Video frame is not ready yet (dimensions are 0x0).");
+  }
+
+  const scale =
+    video.videoWidth > MAX_CAPTURE_WIDTH ? MAX_CAPTURE_WIDTH / video.videoWidth : 1;
+  const width = Math.max(1, Math.round(video.videoWidth * scale));
+  const height = Math.max(1, Math.round(video.videoHeight * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Could not acquire 2D canvas context for screenshot capture.");
+  }
+
+  ctx.drawImage(video, 0, 0, width, height);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
+  const timestampSeconds = Math.max(0, Math.floor(video.currentTime));
+
+  return {
+    dataUrl,
+    timestampSeconds,
+    timestampLabel: formatTimestamp(timestampSeconds)
+  };
+}
+
+async function waitForSeekAndReady(
+  video: HTMLVideoElement,
+  targetSeconds: number,
+  timeoutMs: number = SEEK_TIMEOUT_MS
+): Promise<void> {
+  const clamped = clampVideoTime(video, targetSeconds);
+
+  const alreadyAtTarget =
+    Math.abs(video.currentTime - clamped) < 0.05 && video.readyState >= 3;
+
+  if (!alreadyAtTarget) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        video.removeEventListener("seeked", onSeeked);
+        clearTimeout(timer);
+        resolve();
+      };
+
+      const onSeeked = () => finish();
+      const timer = setTimeout(finish, timeoutMs);
+
+      video.addEventListener("seeked", onSeeked, { once: true });
+      video.currentTime = clamped;
+    });
+  }
+
+  const readyStart = Date.now();
+  while (video.readyState < 3 && Date.now() - readyStart < READY_STATE_POLL_MAX_MS) {
+    await sleep(50);
+  }
+
+  await sleep(SETTLE_DELAY_MS);
+}
+
+/**
+ * Safely mutes and pauses the YouTube video, captures JPEG frames for each
+ * section timestamp with a 5-second `seeked` timeout fallback, and restores
+ * the user's original playback state in a `finally` block.
+ */
+export async function captureAllSections(
+  sections: LectureSection[],
+  onProgress: (msg: string, pct: number) => void
+): Promise<LectureSection[]> {
+  if (sections.length === 0) {
+    return [];
+  }
+
+  const video = getYouTubeVideoElement();
+  const origTime = video.currentTime;
+  const origMuted = video.muted;
+  const origPaused = video.paused;
+
+  const updated: LectureSection[] = [];
+
+  try {
+    video.muted = true;
+    video.pause();
+
+    for (let i = 0; i < sections.length; i += 1) {
+      const section = sections[i];
+      onProgress(
+        `Capturing slide ${i + 1}/${sections.length} (${section.timestampLabel})...`,
+        Math.round((i / sections.length) * 100)
+      );
+
+      await waitForSeekAndReady(video, section.timestampSeconds);
+
+      let screenshotDataUrl = section.screenshotDataUrl;
+      try {
+        const frame = await captureCurrentFrame();
+        screenshotDataUrl = frame.dataUrl;
+      } catch {
+        // Keep section text even if a transient frame was not decoded yet.
+      }
+
+      updated.push({
+        ...section,
+        screenshotDataUrl
+      });
+
+      onProgress(
+        `Captured ${i + 1}/${sections.length}`,
+        Math.round(((i + 1) / sections.length) * 100)
+      );
+    }
+  } finally {
+    video.currentTime = origTime;
+    video.muted = origMuted;
+    if (!origPaused) {
+      void video.play().catch(() => {
+        // Autoplay policies or tab backgrounding may reject play() silently.
+      });
+    } else {
+      video.pause();
+    }
+  }
+
+  return updated;
+}
+
+export function createCaptureBridge(): CaptureBridge {
+  return {
+    getVideoId: () => getVideoId(),
+    seekVideoTo,
+    captureCurrentFrame,
+    captureAllSections
+  };
+}

@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { captureAllSections, formatTimestamp, getVideoId } from "./videoCapture";
+import type { LectureSection } from "../types/qwerty";
+
+describe("videoCapture utilities", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("extracts videoId from YouTube watch query strings", () => {
+    expect(getVideoId("?v=dQw4w9WgXcQ&t=42s")).toBe("dQw4w9WgXcQ");
+    expect(getVideoId("?list=PL123")).toBeNull();
+    expect(getVideoId("")).toBeNull();
+  });
+
+  it("formats seconds as MM:SS and HH:MM:SS", () => {
+    expect(formatTimestamp(0)).toBe("00:00");
+    expect(formatTimestamp(65)).toBe("01:05");
+    expect(formatTimestamp(3661)).toBe("1:01:01");
+    expect(formatTimestamp(-10)).toBe("00:00");
+  });
+
+  it("waits for seeked before capturing and restores playback state in finally", async () => {
+    vi.useFakeTimers();
+
+    const listeners = new Map<string, Array<() => void>>();
+    let currentTime = 12;
+
+    const mockVideo = {
+      get currentTime() {
+        return currentTime;
+      },
+      set currentTime(val: number) {
+        currentTime = val;
+        // Simulate asynchronous browser seeked event (50ms later)
+        setTimeout(() => {
+          const handlers = listeners.get("seeked") ?? [];
+          listeners.delete("seeked");
+          handlers.forEach((fn) => fn());
+        }, 50);
+      },
+      duration: 600,
+      readyState: 4,
+      muted: false,
+      paused: false,
+      videoWidth: 1920,
+      videoHeight: 1080,
+      pause: vi.fn(() => {
+        mockVideo.paused = true;
+      }),
+      play: vi.fn(async () => {
+        mockVideo.paused = false;
+      }),
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      removeEventListener: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        listeners.set(
+          event,
+          list.filter((fn) => fn !== cb)
+        );
+      })
+    };
+
+    const drawImage = vi.fn();
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({ drawImage })),
+      toDataURL: vi.fn(() => "data:image/jpeg;base64,MOCKFRAME")
+    };
+
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => mockVideo),
+      createElement: vi.fn(() => mockCanvas)
+    });
+
+    const sections: LectureSection[] = [
+      {
+        id: "s1",
+        timestampSeconds: 120,
+        timestampLabel: "02:00",
+        topic: "Slide 1",
+        notesMarkdown: "Notes",
+        questions: []
+      }
+    ];
+
+    const promise = captureAllSections(sections, vi.fn());
+    await vi.runAllTimersAsync();
+    const captured = await promise;
+
+    expect(captured[0]?.screenshotDataUrl).toBe("data:image/jpeg;base64,MOCKFRAME");
+    expect(drawImage).toHaveBeenCalledTimes(1);
+    expect(mockCanvas.width).toBe(1280);
+    expect(mockCanvas.height).toBe(720);
+    expect(mockVideo.currentTime).toBe(12);
+    expect(mockVideo.muted).toBe(false);
+    expect(mockVideo.play).toHaveBeenCalledTimes(1);
+  });
+});
