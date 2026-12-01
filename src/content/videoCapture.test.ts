@@ -303,4 +303,94 @@ describe("videoCapture utilities", () => {
     // First two seeks are Topic 1 (119.5) and Topic 2 (clamped to duration - 0.5 = 299.5), then restore (0)
     expect(seekTargets).toEqual([119.5, 299.5, 0]);
   });
+
+  it("re-seeks if currentTime misses target and refreshes duplicate stale frames across distant timestamps", async () => {
+    vi.useFakeTimers();
+
+    let currentTime = 0;
+    let firstSeekDone = false;
+    let captureCount = 0;
+    const listeners = new Map<string, Array<() => void>>();
+
+    const mockVideo = {
+      seeking: false,
+      get currentTime() {
+        return currentTime;
+      },
+      set currentTime(val: number) {
+        if (val === 100 && !firstSeekDone) {
+          // Simulate YouTube snapping first seek back near 0 before MSE settles.
+          firstSeekDone = true;
+          currentTime = 2;
+        } else {
+          currentTime = val;
+        }
+        setTimeout(() => {
+          const handlers = listeners.get("seeked") ?? [];
+          listeners.delete("seeked");
+          handlers.forEach((fn) => fn());
+        }, 20);
+      },
+      duration: 600,
+      readyState: 4,
+      muted: false,
+      paused: true,
+      videoWidth: 1280,
+      videoHeight: 720,
+      pause: vi.fn(),
+      play: vi.fn(async () => {}),
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      removeEventListener: vi.fn()
+    };
+
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({ drawImage: vi.fn() })),
+      toDataURL: vi.fn(() => {
+        captureCount += 1;
+        // 1st capture: frame A; 2nd capture (stale GPU frame for section 2): still frame A; 3rd capture (refreshed): frame B
+        return captureCount <= 2
+          ? "data:image/jpeg;base64,FRAME_A"
+          : "data:image/jpeg;base64,FRAME_B";
+      })
+    };
+
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => mockVideo),
+      createElement: vi.fn(() => mockCanvas)
+    });
+
+    const sections: LectureSection[] = [
+      {
+        id: "s1",
+        timestampSeconds: 100,
+        timestampLabel: "01:40",
+        topic: "Topic 1",
+        notesMarkdown: "Notes 1",
+        questions: []
+      },
+      {
+        id: "s2",
+        timestampSeconds: 250,
+        timestampLabel: "04:10",
+        topic: "Topic 2",
+        notesMarkdown: "Notes 2",
+        questions: []
+      }
+    ];
+
+    const promise = captureAllSections(sections, vi.fn());
+    await vi.runAllTimersAsync();
+    const captured = await promise;
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]?.screenshotDataUrl).toBe("data:image/jpeg;base64,FRAME_A");
+    expect(captured[1]?.screenshotDataUrl).toBe("data:image/jpeg;base64,FRAME_B");
+    expect(captureCount).toBe(3);
+  });
 });

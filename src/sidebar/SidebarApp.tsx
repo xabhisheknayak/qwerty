@@ -437,6 +437,39 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
     scheduleAutosave(nextLecture);
   };
 
+  const handleRetakeScreenshot = async (sectionId: string) => {
+    const targetVideoId = activeVideoIdRef.current;
+    if (!targetVideoId || !lectureRef.current || isGeneratingRef.current) return;
+
+    try {
+      const frame = await capture.captureCurrentFrame();
+      if (activeVideoIdRef.current !== targetVideoId || !lectureRef.current) return;
+
+      const nextLecture: LectureRecord = {
+        ...lectureRef.current,
+        sections: lectureRef.current.sections.map((s) =>
+          s.id === sectionId
+            ? {
+                ...s,
+                screenshotDataUrl: frame.dataUrl,
+                timestampSeconds: frame.timestampSeconds,
+                timestampLabel: frame.timestampLabel
+              }
+            : s
+        ),
+        updatedAt: Date.now()
+      };
+      setLecture(nextLecture);
+      await persistLecture(nextLecture);
+    } catch (err) {
+      if (activeVideoIdRef.current === targetVideoId) {
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to update section screenshot."
+        );
+      }
+    }
+  };
+
   if (!activeVideoId) {
     return null;
   }
@@ -637,6 +670,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
                 onSeek={capture.seekVideoTo}
                 onChange={handleSectionChange}
                 onDelete={handleSectionDelete}
+                onRetakeScreenshot={(id) => void handleRetakeScreenshot(id)}
               />
             ))}
           </>

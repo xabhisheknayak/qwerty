@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Expand, Trash2, X } from "lucide-react";
+import { Camera, ChevronDown, ChevronUp, Expand, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { renderMarkdownWithKatex } from "../lib/markdown";
 import type { LectureSection } from "../types/qwerty";
@@ -9,13 +9,15 @@ interface SectionCardProps {
   onSeek: (seconds: number) => void;
   onChange: (updated: LectureSection) => void;
   onDelete: (sectionId: string) => void;
+  onRetakeScreenshot?: (sectionId: string) => void;
 }
 
 export function SectionCard({
   section,
   onSeek,
   onChange,
-  onDelete
+  onDelete,
+  onRetakeScreenshot
 }: SectionCardProps) {
   const [showExpandedShot, setShowExpandedShot] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(true);
@@ -86,17 +88,30 @@ export function SectionCard({
             src={section.screenshotDataUrl}
             alt={section.topic}
             onClick={() => setShowExpandedShot(true)}
-            className="max-h-40 w-full cursor-pointer object-cover transition group-hover:opacity-90"
+            className="max-h-52 w-full cursor-pointer object-contain transition group-hover:opacity-90"
           />
-          <button
-            type="button"
-            onClick={() => setShowExpandedShot(true)}
-            title="Expand screenshot"
-            className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded border border-qwerty-borderStrong bg-qwerty-surface px-1.5 py-0.5 text-[10px] text-qwerty-text opacity-0 transition group-hover:opacity-100"
-          >
-            <Expand className="h-3 w-3" />
-            Zoom
-          </button>
+          <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+            {onRetakeScreenshot && (
+              <button
+                type="button"
+                onClick={() => onRetakeScreenshot(section.id)}
+                title="Replace screenshot with current video frame"
+                className="inline-flex items-center gap-1 rounded border border-qwerty-borderStrong bg-qwerty-surface px-1.5 py-0.5 text-[10px] text-qwerty-text hover:bg-qwerty-border"
+              >
+                <Camera className="h-3 w-3 text-qwerty-sage" />
+                Update SS
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowExpandedShot(true)}
+              title="Expand screenshot"
+              className="inline-flex items-center gap-1 rounded border border-qwerty-borderStrong bg-qwerty-surface px-1.5 py-0.5 text-[10px] text-qwerty-text hover:bg-qwerty-border"
+            >
+              <Expand className="h-3 w-3" />
+              Zoom
+            </button>
+          </div>
         </div>
       )}
 

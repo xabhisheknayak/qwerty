@@ -24,29 +24,41 @@ const NON_LECTURE_MODEL_PATTERN =
 
 const PRE_TRANSITION_OFFSET_SECONDS = 0.5;
 
-const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker analyzing a YouTube lecture video.
-Watch the ENTIRE lecture carefully from start to finish and identify EVERY distinct topic taught by the teacher/professor, including every whiteboard/chalkboard page, slide, diagram, and solved example/problem.
+const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker and textbook author analyzing a YouTube lecture video.
+Watch the ENTIRE lecture carefully from start to finish and produce comprehensive, self-contained study notes with perfectly matched visual screenshot timestamps so a student can master the entire lecture from these notes and screenshots WITHOUT having to watch the video.
 
-CRITICAL SCREENSHOT TIMING RULE (Teacher's Completed Notes):
-- In a lecture, the teacher writes notes on the board/tablet or builds up a slide while explaining a topic. At the start of a topic the board is empty or incomplete.
-- A topic's true "notes" only exist when the teacher has FINISHED teaching and writing that topic, right BEFORE they move to the next topic, erase/clear the board, or switch to the next slide.
-- For EVERY topic taught, report "topicEndSeconds" as the exact timestamp (in seconds, decimal allowed e.g. 125.0 or 125.5) when the teacher finishes that topic and is about to transition to the next topic / erase the board / change slides (or for the last topic, right before the video ends/outro).
-- Our capture engine will automatically take the screenshot 0.5 seconds BEFORE "topicEndSeconds" (at topicEndSeconds - 0.5s) so it captures the teacher's complete, unobstructed notes for EVERY topic taught.
+CRITICAL SCREENSHOT TIMING RULE (Exact Visual Match for Every Topic):
+- For EVERY topic or visual step, inspect the actual video frames and report:
+  1. "topicStartSeconds": exact timestamp (seconds) when teaching of this topic/slide/board begins.
+  2. "topicEndSeconds": exact timestamp (seconds) when the teacher finishes this topic or transitions/clears the board.
+  3. "screenshotSeconds": the EXACT timestamp (in seconds, strictly between topicStartSeconds and topicEndSeconds) when the teacher's completed visual for THIS topic (full whiteboard/chalkboard notes, complete slide, diagram, code, or worked example) is 100% written, sharpest, and completely unobstructed—ideally 1.5 to 4 seconds BEFORE the teacher erases the board, scrolls away, switches slides, or cuts back to a talking-head camera.
+- NEVER pick "screenshotSeconds" while the board is still blank/incomplete, during a transition/fade, after the board has been cleared, or on a talking-head frame when a visual slide/board/code frame exists inside [topicStartSeconds, topicEndSeconds].
+- If a single topic uses multiple distinct slides, board pages, diagrams, code screens, or worked examples, split it into separate sections—one per distinct visual screen—so EVERY key visual has its own accurately matched screenshot and detailed notes.
+
+DETAILED SELF-CONTAINED NOTES RULE (No Need to Watch the Video):
+- Do NOT write brief outlines or high-level bullet summaries.
+- In "notesMarkdown", write thorough, well-structured, textbook-quality notes capturing EVERY concept, intuition, verbal explanation, analogy, definition, theorem, formula, derivation step, code snippet, diagram walkthrough, edge case, and takeaway taught in that segment:
+  - Explain the core idea and "why" behind it clearly in full sentences/paragraphs and structured bullet points.
+  - Explain what is visible on the board/slide/diagram/code in the captured screenshot so the screenshot and written notes complement each other directly.
+  - Write all equations in LaTeX ($...$ inline, $$...$$ block), explicitly defining every variable, symbol, unit, and assumption, and showing ALL intermediate derivation/algebra steps without skipping steps.
+  - Include complete, runnable fenced code blocks (with language tag) for any code shown, explaining inputs, outputs, parameters, and complexity.
+  - Highlight caveats, common mistakes, and exam/interview insights mentioned by the instructor.
 
 Return ONLY valid JSON matching this exact shape:
 {
   "videoTitle": "Concise descriptive title of the lecture",
-  "summary": "2-4 sentence executive summary of the full lecture",
+  "summary": "3-5 sentence comprehensive executive summary covering the lecture's learning goals, key concepts, and main takeaways",
   "sections": [
     {
       "topicStartSeconds": 12.0,
       "topicEndSeconds": 125.0,
-      "topic": "Short descriptive name of the topic taught",
-      "notesMarkdown": "Structured Markdown notes covering everything taught in this topic. Render equations using LaTeX ($...$ inline, $$...$$ block) and code using fenced code blocks.",
+      "screenshotSeconds": 118.5,
+      "topic": "Descriptive name of the specific topic or visual segment",
+      "notesMarkdown": "Comprehensive, self-contained Markdown study notes covering everything taught visually and verbally in this segment, including visual walkthrough, definitions, derivations with LaTeX ($...$ / $$...$$), code blocks, and caveats.",
       "questions": [
         {
-          "question": "Problem or question posed/solved by the instructor during this topic (omit array items if none)",
-          "solution": "Clear step-by-step solution with LaTeX math where applicable"
+          "question": "Complete problem statement or question posed/solved by the instructor during this topic (empty array [] if none)",
+          "solution": "Complete, step-by-step solution showing every intermediate calculation/reasoning step with LaTeX math"
         }
       ]
     }
@@ -54,12 +66,12 @@ Return ONLY valid JSON matching this exact shape:
 }
 
 Rules:
-- Include EVERY single topic taught in the entire lecture—do not skip any topic, subtopic, or solved example.
-- If the teacher erases/clears the board or switches slides mid-topic to continue on a fresh board/slide, emit a separate section for each full board/slide right before it is erased or switched so every written note is captured.
-- Order sections chronologically by topicEndSeconds (number >= 0).
-- Set topicEndSeconds to the exact moment the notes for that topic are completely written and visible, immediately before erasing, switching slides, or moving to the next topic (never at the empty start of a topic, and never after the board has already been cleared/switched).
+- Cover 100% of the lecture chronologically from start to finish—never skip a topic, subtopic, board page, slide, diagram, or solved example.
+- Always set "screenshotSeconds" as a numeric value (in seconds, e.g. 118.5) verified against the actual visual frames inside [topicStartSeconds, topicEndSeconds].
 - Never invent timestamps beyond the video's duration.
-- Ensure every solved example or walkthrough appears in that section's questions array.`;
+- Order sections chronologically by screenshotSeconds / topicStartSeconds (number >= 0).
+- Ensure every solved example, exercise, or walkthrough appears in that section's "questions" array with full steps.
+- Output strictly valid RFC 8259 JSON: escape all backslashes inside strings (e.g. "\\\\frac", "\\\\alpha"), double quotes (\\"), and newlines (\\n), with no trailing commas or text outside the JSON object.`;
 
 interface GeminiPart {
   text?: string;
@@ -121,25 +133,375 @@ function createSectionId(index: number): string {
   return `sec-${Date.now()}-${index}`;
 }
 
+const VALID_JSON_ESCAPES = new Set(["\"", "\\", "/", "b", "f", "n", "r", "t"]);
+
 function stripJsonFences(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fenced ? fenced[1].trim() : trimmed;
 }
 
-function tryParseLectureJson(cleaned: string): unknown {
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    // Higher thinking models occasionally wrap JSON with leading/trailing prose.
-    const firstBrace = cleaned.indexOf("{");
-    const lastBrace = cleaned.lastIndexOf("}");
-    if (firstBrace > 0 || (firstBrace !== -1 && lastBrace > firstBrace && lastBrace < cleaned.length - 1)) {
-      const sliced = cleaned.slice(firstBrace, lastBrace + 1);
-      return JSON.parse(sliced);
+function extractBalancedJsonObjects(text: string): string[] {
+  const results: string[] = [];
+  let inString = false;
+  let escapeNext = false;
+  let depth = 0;
+  let startIdx = -1;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+
+    if (inString) {
+      if (escapeNext) {
+        escapeNext = false;
+      } else if (ch === "\\") {
+        escapeNext = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
     }
-    throw new Error("MALFORMED_JSON");
+
+    if (ch === "\"") {
+      inString = true;
+      continue;
+    }
+
+    if (ch === "{") {
+      if (depth === 0) {
+        startIdx = i;
+      }
+      depth++;
+    } else if (ch === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && startIdx !== -1) {
+        results.push(text.slice(startIdx, i + 1));
+        startIdx = -1;
+      }
+    }
   }
+
+  return results;
+}
+
+function isLikelyInternalQuote(
+  input: string,
+  quoteIdx: number,
+  stringIsKey: boolean,
+  containerStack: Array<"object" | "array">
+): boolean {
+  let nextIdx = quoteIdx + 1;
+  while (nextIdx < input.length && /\s/.test(input[nextIdx]!)) {
+    nextIdx++;
+  }
+  if (nextIdx >= input.length) {
+    return false;
+  }
+
+  const next = input[nextIdx]!;
+  if (stringIsKey) {
+    return next !== ":";
+  }
+
+  if (next !== "," && next !== "}" && next !== "]") {
+    return true;
+  }
+
+  if (next === ",") {
+    let afterComma = nextIdx + 1;
+    while (afterComma < input.length && /\s/.test(input[afterComma]!)) {
+      afterComma++;
+    }
+    if (afterComma >= input.length) {
+      return false;
+    }
+    const after = input[afterComma]!;
+    const parent = containerStack[containerStack.length - 1];
+    if (parent === "object") {
+      return after !== "\"" && after !== "}";
+    }
+    if (parent === "array") {
+      return !/^["{\[\]\-0-9tfn]$/.test(after);
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Repairs common LLM JSON formatting mistakes (unescaped LaTeX backslashes,
+ * raw control characters inside strings, trailing commas, JS comments, and
+ * optionally unescaped internal double quotes) without altering valid JSON.
+ */
+function repairMalformedJson(input: string, escapeInternalQuotes = false): string {
+  const firstBrace = input.indexOf("{");
+  const source = firstBrace > 0 ? input.slice(firstBrace) : input;
+
+  const out: string[] = [];
+  const containerStack: Array<"object" | "array"> = [];
+  let inString = false;
+  let stringIsKey = false;
+  let lastNonWsOutside = "";
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+
+    if (inString) {
+      if (ch === "\\") {
+        const next = source[i + 1];
+        if (next === undefined) {
+          continue;
+        }
+        if (VALID_JSON_ESCAPES.has(next)) {
+          out.push("\\", next);
+          i++;
+          continue;
+        }
+        if (next === "u" && /^[0-9a-fA-F]{4}$/.test(source.slice(i + 2, i + 6))) {
+          out.push(source.slice(i, i + 6));
+          i += 5;
+          continue;
+        }
+        // Double-escape invalid JSON escapes such as LaTeX \alpha, \lambda, \{, \uparrow.
+        out.push("\\\\", next);
+        i++;
+        continue;
+      }
+
+      if (ch === "\"") {
+        if (
+          escapeInternalQuotes &&
+          isLikelyInternalQuote(source, i, stringIsKey, containerStack)
+        ) {
+          out.push("\\\"");
+          continue;
+        }
+        out.push("\"");
+        inString = false;
+        lastNonWsOutside = "\"";
+        continue;
+      }
+
+      if (ch === "\n") {
+        out.push("\\n");
+        continue;
+      }
+      if (ch === "\r") {
+        out.push("\\r");
+        continue;
+      }
+      if (ch === "\t") {
+        out.push("\\t");
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out.push(`\\u${code.toString(16).padStart(4, "0")}`);
+        continue;
+      }
+
+      out.push(ch);
+      continue;
+    }
+
+    if (ch === "/" && source[i + 1] === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      if (nl === -1) break;
+      i = nl - 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      const close = source.indexOf("*/", i + 2);
+      if (close === -1) break;
+      i = close + 1;
+      continue;
+    }
+
+    if (ch === ",") {
+      let lookahead = i + 1;
+      while (lookahead < source.length && /\s/.test(source[lookahead]!)) {
+        lookahead++;
+      }
+      if (source[lookahead] === "}" || source[lookahead] === "]") {
+        continue;
+      }
+    }
+
+    if (ch === "\"") {
+      stringIsKey =
+        containerStack[containerStack.length - 1] === "object" &&
+        (lastNonWsOutside === "{" || lastNonWsOutside === ",");
+      inString = true;
+      out.push("\"");
+      continue;
+    }
+
+    if (ch === "{") {
+      containerStack.push("object");
+    } else if (ch === "[") {
+      containerStack.push("array");
+    } else if (ch === "}" || ch === "]") {
+      containerStack.pop();
+      out.push(ch);
+      lastNonWsOutside = ch;
+      if (containerStack.length === 0) {
+        break;
+      }
+      continue;
+    }
+
+    if (!/\s/.test(ch)) {
+      lastNonWsOutside = ch;
+    }
+    out.push(ch);
+  }
+
+  return out.join("");
+}
+
+function salvageTruncatedLectureJson(repaired: string): unknown | null {
+  const sectionsKeyMatch = /"sections"\s*:\s*\[/.exec(repaired);
+  if (!sectionsKeyMatch) return null;
+
+  const arrayStart = sectionsKeyMatch.index + sectionsKeyMatch[0].length - 1;
+  let inString = false;
+  let escapeNext = false;
+  let braceDepth = 0;
+  let bracketDepth = 1;
+  let lastCompleteSectionEnd = -1;
+
+  for (let i = arrayStart + 1; i < repaired.length; i++) {
+    const ch = repaired[i]!;
+
+    if (inString) {
+      if (escapeNext) {
+        escapeNext = false;
+      } else if (ch === "\\") {
+        escapeNext = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === "\"") {
+      inString = true;
+      continue;
+    }
+
+    if (ch === "{") {
+      braceDepth++;
+    } else if (ch === "}") {
+      if (braceDepth > 0) {
+        braceDepth--;
+        if (braceDepth === 0 && bracketDepth === 1) {
+          lastCompleteSectionEnd = i;
+        }
+      }
+    } else if (ch === "[") {
+      bracketDepth++;
+    } else if (ch === "]") {
+      bracketDepth--;
+      if (bracketDepth === 0) {
+        break;
+      }
+    }
+  }
+
+  if (lastCompleteSectionEnd === -1) {
+    return null;
+  }
+
+  const candidate = `${repaired.slice(0, lastCompleteSectionEnd + 1)}]}`;
+  try {
+    const parsed = JSON.parse(candidate) as Record<string, unknown>;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Array.isArray(parsed.sections) &&
+      parsed.sections.length > 0
+    ) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseJsonCandidate(candidate: string): unknown | undefined {
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    return undefined;
+  }
+}
+
+function hasSectionsArray(value: unknown): boolean {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Array.isArray((value as Record<string, unknown>).sections)
+  );
+}
+
+function tryParseLectureJson(rawText: string): unknown {
+  const cleaned = stripJsonFences(rawText);
+  const candidateList = [
+    cleaned,
+    ...extractBalancedJsonObjects(rawText),
+    ...extractBalancedJsonObjects(cleaned)
+  ];
+
+  const firstBrace = cleaned.indexOf("{");
+  if (firstBrace > 0) {
+    candidateList.push(cleaned.slice(firstBrace));
+  }
+
+  const candidates = Array.from(new Set(candidateList.filter(Boolean)));
+  let fallbackParsed: unknown | undefined;
+
+  const accept = (parsed: unknown): unknown | undefined => {
+    if (parsed === undefined) return undefined;
+    if (hasSectionsArray(parsed)) return parsed;
+    if (fallbackParsed === undefined) {
+      fallbackParsed = parsed;
+    }
+    return undefined;
+  };
+
+  for (const candidate of candidates) {
+    const match = accept(parseJsonCandidate(candidate));
+    if (match !== undefined) return match;
+  }
+
+  const repairedCandidates: string[] = [];
+  for (const candidate of candidates) {
+    const repaired = repairMalformedJson(candidate, false);
+    repairedCandidates.push(repaired);
+    const match = accept(parseJsonCandidate(repaired));
+    if (match !== undefined) return match;
+  }
+
+  for (const candidate of candidates) {
+    const repairedWithQuotes = repairMalformedJson(candidate, true);
+    repairedCandidates.push(repairedWithQuotes);
+    const match = accept(parseJsonCandidate(repairedWithQuotes));
+    if (match !== undefined) return match;
+  }
+
+  for (const repaired of repairedCandidates) {
+    const salvaged = salvageTruncatedLectureJson(repaired);
+    if (salvaged !== null) return salvaged;
+  }
+
+  if (fallbackParsed !== undefined) {
+    return fallbackParsed;
+  }
+
+  throw new Error("MALFORMED_JSON");
 }
 
 function normalizeQuestions(raw: unknown): QuestionItem[] {
@@ -153,32 +515,74 @@ function normalizeQuestions(raw: unknown): QuestionItem[] {
     .filter((item) => item.question.length > 0 || item.solution.length > 0);
 }
 
+function parseTimestampValue(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const numericStr = trimmed.replace(/s$/i, "");
+  if (/^\d+(?:\.\d+)?$/.test(numericStr)) {
+    const val = Number(numericStr);
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+
+  const parts = trimmed.split(":");
+  if (parts.length === 2 || parts.length === 3) {
+    const nums = parts.map((p) => Number(p.trim()));
+    if (nums.every((n) => Number.isFinite(n) && n >= 0)) {
+      if (parts.length === 2) {
+        return nums[0]! * 60 + nums[1]!;
+      }
+      return nums[0]! * 3600 + nums[1]! * 60 + nums[2]!;
+    }
+  }
+
+  return null;
+}
+
 function resolveSectionCaptureTimestamp(sec: Record<string, unknown>): {
   timestampSeconds: number;
   derivedFromTopicEnd: boolean;
 } {
-  const hasTopicEnd =
-    sec.topicEndSeconds !== undefined &&
-    sec.topicEndSeconds !== null &&
-    String(sec.topicEndSeconds).trim() !== "";
+  const startSeconds = parseTimestampValue(sec.topicStartSeconds);
+  const endSeconds = parseTimestampValue(sec.topicEndSeconds);
+  const shotSeconds = parseTimestampValue(
+    sec.screenshotSeconds ?? sec.captureSeconds ?? sec.bestFrameSeconds
+  );
 
-  if (hasTopicEnd) {
-    const rawEnd = Number(sec.topicEndSeconds);
-    if (Number.isFinite(rawEnd) && rawEnd >= 0) {
-      const timestampSeconds = Math.max(
-        0,
-        Number((rawEnd - PRE_TRANSITION_OFFSET_SECONDS).toFixed(2))
-      );
-      return { timestampSeconds, derivedFromTopicEnd: true };
+  if (shotSeconds !== null) {
+    let resolved = shotSeconds;
+    if (startSeconds !== null && resolved < startSeconds) {
+      resolved = startSeconds;
     }
+    if (endSeconds !== null && endSeconds > 0 && resolved > endSeconds) {
+      const safeEnd = Math.max(0, endSeconds - PRE_TRANSITION_OFFSET_SECONDS);
+      resolved = startSeconds !== null ? Math.max(startSeconds, safeEnd) : safeEnd;
+    }
+    return {
+      timestampSeconds: Number(Math.max(0, resolved).toFixed(2)),
+      derivedFromTopicEnd: true
+    };
   }
 
-  const rawSeconds = Number(sec.timestampSeconds ?? 0);
-  const timestampSeconds =
-    Number.isFinite(rawSeconds) && rawSeconds >= 0
-      ? Number(rawSeconds.toFixed(2))
-      : 0;
-  return { timestampSeconds, derivedFromTopicEnd: false };
+  if (endSeconds !== null) {
+    const timestampSeconds = Math.max(
+      0,
+      Number((endSeconds - PRE_TRANSITION_OFFSET_SECONDS).toFixed(2))
+    );
+    return { timestampSeconds, derivedFromTopicEnd: true };
+  }
+
+  const rawSeconds = parseTimestampValue(sec.timestampSeconds) ?? 0;
+  return {
+    timestampSeconds: Number(Math.max(0, rawSeconds).toFixed(2)),
+    derivedFromTopicEnd: false
+  };
 }
 
 /**
@@ -194,7 +598,7 @@ export function parseGeminiLectureResponse(
 
   let parsed: unknown;
   try {
-    parsed = tryParseLectureJson(cleaned);
+    parsed = tryParseLectureJson(rawText);
   } catch {
     throw new Error(
       "Gemini returned malformed JSON that could not be parsed into lecture sections."
@@ -280,13 +684,17 @@ export function buildGenerationConfig(
   return config;
 }
 
-function extractAnswerText(parts: GeminiPart[] | undefined): string {
-  if (!Array.isArray(parts) || parts.length === 0) return "";
-  return parts
+function extractAnswerTextVariants(parts: GeminiPart[] | undefined): string[] {
+  if (!Array.isArray(parts) || parts.length === 0) return [];
+  const texts = parts
     .filter((part) => !part.thought && typeof part.text === "string")
     .map((part) => part.text ?? "")
-    .join("\n")
-    .trim();
+    .filter((text) => text.length > 0);
+  if (texts.length === 0) return [];
+
+  const directJoined = texts.join("").trim();
+  const newlineJoined = texts.join("\n").trim();
+  return Array.from(new Set([directJoined, newlineJoined].filter(Boolean)));
 }
 
 function isInvalidApiKeyError(status: number, apiMessage: string): boolean {
@@ -783,9 +1191,9 @@ async function requestGenerateContent(
   }
 
   const candidate = body?.candidates?.[0];
-  const rawText = extractAnswerText(candidate?.content?.parts);
+  const rawVariants = extractAnswerTextVariants(candidate?.content?.parts);
 
-  if (!rawText) {
+  if (rawVariants.length === 0) {
     const reason = candidate?.finishReason ? ` (reason: ${candidate.finishReason})` : "";
     return {
       kind: "error",
@@ -797,9 +1205,33 @@ async function requestGenerateContent(
     };
   }
 
+  let lastParseError: unknown = null;
+  for (const variant of rawVariants) {
+    try {
+      return {
+        kind: "success",
+        lecture: parseGeminiLectureResponse(variant)
+      };
+    } catch (err) {
+      lastParseError = err;
+    }
+  }
+
+  const baseMsg =
+    lastParseError instanceof Error
+      ? lastParseError.message
+      : "Gemini returned malformed JSON that could not be parsed into lecture sections.";
+  const reason =
+    candidate?.finishReason && candidate.finishReason !== "STOP"
+      ? ` (finishReason: ${candidate.finishReason})`
+      : "";
   return {
-    kind: "success",
-    lecture: parseGeminiLectureResponse(rawText)
+    kind: "error",
+    status: 200,
+    apiMessage: baseMsg,
+    mappedError: `${baseMsg}${reason}`,
+    retryable: true,
+    fallbackEligible: true
   };
 }
 

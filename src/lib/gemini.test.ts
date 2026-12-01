@@ -106,8 +106,201 @@ describe("gemini lecture analyzer", () => {
     expect(result.sections[2]?.timestampLabel).toBe("04:05");
   });
 
+  it("prefers screenshotSeconds clamped inside [topicStartSeconds, topicEndSeconds] and parses MM:SS strings", () => {
+    const raw = JSON.stringify({
+      videoTitle: "Deep Learning",
+      summary: "Backpropagation details.",
+      sections: [
+        {
+          topicStartSeconds: "01:00",
+          topicEndSeconds: "02:30",
+          screenshotSeconds: "02:14.5",
+          topic: "Chain Rule Graph",
+          notesMarkdown: "Full computation graph.",
+          questions: []
+        },
+        {
+          topicStartSeconds: 180,
+          topicEndSeconds: 260,
+          screenshotSeconds: 300,
+          topic: "Clamped Upper Bound",
+          notesMarkdown: "Clamped inside topic end.",
+          questions: []
+        }
+      ]
+    });
+
+    const result = parseGeminiLectureResponse(raw);
+    expect(result.sections).toHaveLength(2);
+    expect(result.sections[0]?.timestampSeconds).toBe(134.5);
+    expect(result.sections[0]?.timestampLabel).toBe("02:14");
+    expect(result.sections[1]?.timestampSeconds).toBe(259.5);
+    expect(result.sections[1]?.timestampLabel).toBe("04:19");
+  });
+
   it("throws a descriptive error on malformed JSON", () => {
     expect(() => parseGeminiLectureResponse("{bad json")).toThrow(/malformed JSON/i);
+  });
+
+  it("repairs unescaped LaTeX backslashes, raw newlines, and trailing commas", () => {
+    const raw = `{
+      "videoTitle": "Quantum Mechanics",
+      "summary": "Wave equations and operators.",
+      "sections": [
+        {
+          "topicEndSeconds": 95,
+          "topic": "Eigenvalues",
+          "notesMarkdown": "$\\alpha + \\lambda + \\sigma + \\underline{x} + \\{0,1\\}$
+Next line in markdown",
+          "questions": [
+            {
+              "question": "Compute $\\det(A - \\lambda I)$",
+              "solution": "Set $\\psi = 0$",
+            },
+          ],
+        },
+      ],
+    }`;
+
+    const result = parseGeminiLectureResponse(raw);
+    expect(result.videoTitle).toBe("Quantum Mechanics");
+    expect(result.sections).toHaveLength(1);
+    expect(result.sections[0]?.notesMarkdown).toContain("\\alpha");
+    expect(result.sections[0]?.notesMarkdown).toContain("\\underline{x}");
+    expect(result.sections[0]?.notesMarkdown).toContain("Next line in markdown");
+    expect(result.sections[0]?.questions[0]?.question).toContain("\\lambda");
+  });
+
+  it("extracts lecture JSON when wrapped in prose containing braces and fences", () => {
+    const raw = [
+      "Here is the lecture summary {format: json}:",
+      "```json",
+      SAMPLE_LECTURE_JSON,
+      "```",
+      "Let me know if you need {anything else}."
+    ].join("\n");
+
+    const result = parseGeminiLectureResponse(raw);
+    expect(result.videoTitle).toBe("Linear Algebra");
+    expect(result.sections[0]?.topic).toBe("Characteristic Polynomial");
+  });
+
+  it("repairs unescaped internal double quotes inside string values", () => {
+    const raw = `{
+      "videoTitle": "The "Sandwich" Theorem",
+      "summary": "Also called the "squeeze theorem" in analysis.",
+      "sections": [
+        {
+          "topicEndSeconds": 40,
+          "topic": "Limit Bounds",
+          "notesMarkdown": "The professor calls this "bounding from both sides" for limits.",
+          "questions": []
+        }
+      ]
+    }`;
+
+    const result = parseGeminiLectureResponse(raw);
+    expect(result.videoTitle).toBe('The "Sandwich" Theorem');
+    expect(result.sections[0]?.notesMarkdown).toContain('"bounding from both sides"');
+  });
+
+  it("salvages completed sections from truncated MAX_TOKENS JSON output", () => {
+    const truncated = `{
+      "videoTitle": "MIT 18.06",
+      "summary": "Row and column pictures.",
+      "sections": [
+        {
+          "topicEndSeconds": 120,
+          "topic": "Row Picture",
+          "notesMarkdown": "Intersecting planes.",
+          "questions": []
+        },
+        {
+          "topicEndSeconds": 240,
+          "topic": "Column Picture",
+          "notesMarkdown": "Linear combinations.",
+          "questions": []
+        },
+        {
+          "topicEndSeconds": 360,
+          "topic": "Matrix Form",
+          "notesMarkdown": "Truncated mid-sent`;
+
+    const result = parseGeminiLectureResponse(truncated);
+    expect(result.videoTitle).toBe("MIT 18.06");
+    expect(result.sections).toHaveLength(2);
+    expect(result.sections[1]?.topic).toBe("Column Picture");
+  });
+
+  it("joins split multi-part text responses cleanly and falls back when unparseable JSON persists", async () => {
+    const splitPartsMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: '{"videoTitle":"Split ' },
+                  { text: 'Lecture","summary":"OK","sections":[{"topicEndSeconds":30,"topic":"Part 1","notesMarkdown":"Notes","questions":[]}]}' }
+                ]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    );
+    vi.stubGlobal("fetch", splitPartsMock);
+
+    const splitResult = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-4-hydrogen",
+      { retryDelayMs: () => 0, discoverModelsOnFailure: false }
+    );
+    expect(splitResult.videoTitle).toBe("Split Lecture");
+
+    const fallbackMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "{unrecoverable" }] } }]
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "{still bad" }] } }]
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: SAMPLE_LECTURE_JSON }] } }]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fallbackMock);
+
+    const fallbackResult = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-3.8-flash",
+      {
+        fallbackModels: ["gemini-4-hydrogen"],
+        maxRetriesPerModel: 1,
+        retryDelayMs: () => 0,
+        discoverModelsOnFailure: false
+      }
+    );
+    expect(fallbackResult.videoTitle).toBe("Linear Algebra");
+    expect(fallbackMock).toHaveBeenCalledTimes(3);
   });
 
   it("builds version-appropriate generationConfig without deprecated temperature on 3.x/4.x", () => {

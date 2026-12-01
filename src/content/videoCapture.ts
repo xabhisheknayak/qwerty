@@ -9,7 +9,9 @@ export { formatTimestamp };
 
 const SEEK_TIMEOUT_MS = 5000;
 const READY_STATE_POLL_MAX_MS = 2000;
+const READY_STATE_POLL_EXTENDED_MS = 4500;
 const SETTLE_DELAY_MS = 350;
+const DUPLICATE_FRAME_RETRY_MS = 300;
 const MAX_CAPTURE_WIDTH = 1280;
 
 function sleep(ms: number): Promise<void> {
@@ -88,6 +90,41 @@ export async function captureCurrentFrame(): Promise<CaptureFrameResult> {
   };
 }
 
+async function performSeek(
+  video: HTMLVideoElement,
+  clamped: number,
+  timeoutMs: number
+): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (timedOut: boolean) => {
+      if (settled) return;
+      settled = true;
+      video.removeEventListener("seeked", onSeeked);
+      clearTimeout(timer);
+      resolve(timedOut);
+    };
+
+    const onSeeked = () => finish(false);
+    const timer = setTimeout(() => finish(true), timeoutMs);
+
+    video.addEventListener("seeked", onSeeked, { once: true });
+    video.currentTime = clamped;
+  });
+}
+
+async function waitForPaintFrame(): Promise<void> {
+  if (typeof requestAnimationFrame !== "function") {
+    return;
+  }
+  await Promise.race([
+    new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    }),
+    sleep(50)
+  ]);
+}
+
 async function waitForSeekAndReady(
   video: HTMLVideoElement,
   targetSeconds: number,
@@ -96,33 +133,33 @@ async function waitForSeekAndReady(
   const clamped = clampVideoTime(video, targetSeconds);
 
   const alreadyAtTarget =
-    Math.abs(video.currentTime - clamped) < 0.05 && video.readyState >= 3;
+    Math.abs(video.currentTime - clamped) < 0.05 &&
+    !video.seeking &&
+    video.readyState >= 3;
+
+  let didSeekTimeout = false;
 
   if (!alreadyAtTarget) {
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        video.removeEventListener("seeked", onSeeked);
-        clearTimeout(timer);
-        resolve();
-      };
-
-      const onSeeked = () => finish();
-      const timer = setTimeout(finish, timeoutMs);
-
-      video.addEventListener("seeked", onSeeked, { once: true });
-      video.currentTime = clamped;
-    });
+    didSeekTimeout = await performSeek(video, clamped, timeoutMs);
+    // YouTube MSE can snap or mis-align an initial seek before chunks settle; retry once.
+    if (!didSeekTimeout && Math.abs(video.currentTime - clamped) > 1.5) {
+      didSeekTimeout = await performSeek(video, clamped, timeoutMs);
+    }
   }
 
+  const pollLimitMs = didSeekTimeout
+    ? READY_STATE_POLL_MAX_MS
+    : READY_STATE_POLL_EXTENDED_MS;
   const readyStart = Date.now();
-  while (video.readyState < 3 && Date.now() - readyStart < READY_STATE_POLL_MAX_MS) {
+  while (
+    (video.seeking || video.readyState < 3) &&
+    Date.now() - readyStart < pollLimitMs
+  ) {
     await sleep(50);
   }
 
   await sleep(SETTLE_DELAY_MS);
+  await waitForPaintFrame();
 }
 
 /**
@@ -148,6 +185,8 @@ export async function captureAllSections(
     Boolean(initialVideoId && getVideoId() !== initialVideoId);
 
   const updated: LectureSection[] = [];
+  let lastCapturedDataUrl: string | undefined;
+  let lastCapturedTarget = -1;
 
   try {
     video.muted = true;
@@ -181,6 +220,20 @@ export async function captureAllSections(
       try {
         const frame = await captureCurrentFrame();
         screenshotDataUrl = frame.dataUrl;
+
+        // If GPU decoder hasn't flushed the previous frame across distant seeks, settle once more.
+        if (
+          lastCapturedDataUrl &&
+          screenshotDataUrl === lastCapturedDataUrl &&
+          Math.abs(safeTarget - lastCapturedTarget) >= 2
+        ) {
+          await sleep(DUPLICATE_FRAME_RETRY_MS);
+          await waitForPaintFrame();
+          if (!hasNavigatedAway()) {
+            const refreshed = await captureCurrentFrame();
+            screenshotDataUrl = refreshed.dataUrl;
+          }
+        }
       } catch {
         // Retry once after a short decode buffer if a frame wasn't ready yet.
         if (video.videoWidth > 0 && video.videoHeight > 0) {
@@ -194,6 +247,11 @@ export async function captureAllSections(
             }
           }
         }
+      }
+
+      if (screenshotDataUrl) {
+        lastCapturedDataUrl = screenshotDataUrl;
+        lastCapturedTarget = safeTarget;
       }
 
       updated.push({
