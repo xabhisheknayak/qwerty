@@ -105,6 +105,12 @@ export interface CaptureFrameResult {
   timestampLabel: string;
 }
 
+export interface VideoChapter {
+  timestampSeconds: number;
+  timestampLabel: string;
+  title: string;
+}
+
 /**
  * Decouples YouTube DOM/video capture implementation from the Shadow DOM sidebar UI.
  */
@@ -116,13 +122,21 @@ export interface CaptureBridge {
     sections: LectureSection[],
     onProgress: (msg: string, pct: number) => void
   ) => Promise<LectureSection[]>;
+  getVideoDurationSeconds?: () => number | null;
+  getVideoChapters?: () => VideoChapter[];
 }
 
 /**
  * Discriminated union of all runtime messages sent across Qwerty extension contexts.
  */
 export type ChromeMessage =
-  | { type: "ANALYZE_VIDEO"; videoUrl: string; videoTitle?: string }
+  | {
+      type: "ANALYZE_VIDEO";
+      videoUrl: string;
+      videoTitle?: string;
+      videoDurationSeconds?: number;
+      chapters?: VideoChapter[];
+    }
   | { type: "MANUAL_SNAP" }
   | { type: "TOGGLE_SIDEBAR"; open?: boolean }
   | { type: "OPEN_PDF_EXPORT"; videoId: string }

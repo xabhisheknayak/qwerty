@@ -2,7 +2,8 @@ import { formatTimestamp } from "../lib/time";
 import type {
   CaptureBridge,
   CaptureFrameResult,
-  LectureSection
+  LectureSection,
+  VideoChapter
 } from "../types/qwerty";
 
 export { formatTimestamp };
@@ -30,6 +31,7 @@ export function getVideoId(
 
 function getYouTubeVideoElement(): HTMLVideoElement {
   const video =
+    document.querySelector<HTMLVideoElement>("#movie_player video.html5-main-video") ??
     document.querySelector<HTMLVideoElement>("video.html5-main-video") ??
     document.querySelector<HTMLVideoElement>("video");
 
@@ -37,6 +39,115 @@ function getYouTubeVideoElement(): HTMLVideoElement {
     throw new Error("Could not find an active YouTube <video> element on this page.");
   }
   return video;
+}
+
+function isAdPlayingOnVideo(video: HTMLVideoElement): boolean {
+  const maybeEl = video as HTMLVideoElement & {
+    closest?: (selector: string) => Element | null;
+  };
+  return Boolean(maybeEl.closest?.(".ad-showing"));
+}
+
+function parseClockStringToSeconds(raw: string): number | null {
+  const cleaned = raw.trim();
+  if (!/^\d{1,2}:\d{2}(?::\d{2})?$/.test(cleaned)) {
+    return null;
+  }
+  const parts = cleaned.split(":").map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    return null;
+  }
+  if (parts.length === 2) {
+    return parts[0]! * 60 + parts[1]!;
+  }
+  return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+}
+
+/**
+ * Reads the active YouTube lecture duration in whole seconds when ready.
+ */
+export function getVideoDurationSeconds(): number | null {
+  try {
+    const video = getYouTubeVideoElement();
+    if (isAdPlayingOnVideo(video)) {
+      return null;
+    }
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      return Math.round(video.duration);
+    }
+  } catch {
+    // Video element may not be mounted yet.
+  }
+
+  if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+    const durationEl = document.querySelector<HTMLElement>(".ytp-time-duration");
+    if (durationEl?.textContent) {
+      const parsed = parseClockStringToSeconds(durationEl.textContent);
+      if (parsed !== null && parsed > 0) {
+        return parsed;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts YouTube chapter markers from the watch page DOM (if present)
+ * to anchor Gemini's lecture timeline against progressive timestamp drift.
+ */
+export function getVideoChapters(): VideoChapter[] {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+    return [];
+  }
+
+  const bySeconds = new Map<number, VideoChapter>();
+
+  const markerNodes = document.querySelectorAll<HTMLElement>(
+    "ytd-macro-markers-list-item-renderer"
+  );
+  markerNodes.forEach((node) => {
+    const timeText = node.querySelector<HTMLElement>("#time")?.textContent?.trim() ?? "";
+    const titleText =
+      node.querySelector<HTMLElement>("h4, #details h4, .macro-markers")?.textContent?.trim() ??
+      "";
+    const seconds = parseClockStringToSeconds(timeText);
+    if (seconds !== null && titleText && !bySeconds.has(seconds)) {
+      bySeconds.set(seconds, {
+        timestampSeconds: seconds,
+        timestampLabel: formatTimestamp(seconds),
+        title: titleText
+      });
+    }
+  });
+
+  if (bySeconds.size === 0) {
+    const descLinks = document.querySelectorAll<HTMLAnchorElement>(
+      "#description-inline-expander a[href*='t='], #description a[href*='t=']"
+    );
+    descLinks.forEach((anchor) => {
+      const timeText = anchor.textContent?.trim() ?? "";
+      const seconds = parseClockStringToSeconds(timeText);
+      if (seconds === null || bySeconds.has(seconds)) return;
+
+      const nextText = anchor.nextSibling?.textContent ?? "";
+      const lineTitle = nextText
+        .split(/\r?\n/)[0]
+        ?.replace(/^[\s\-–—:|•]+/, "")
+        .trim();
+      if (lineTitle) {
+        bySeconds.set(seconds, {
+          timestampSeconds: seconds,
+          timestampLabel: formatTimestamp(seconds),
+          title: lineTitle.slice(0, 120)
+        });
+      }
+    });
+  }
+
+  return Array.from(bySeconds.values())
+    .sort((a, b) => a.timestampSeconds - b.timestampSeconds)
+    .slice(0, 50);
 }
 
 function clampVideoTime(video: HTMLVideoElement, seconds: number): number {
@@ -176,6 +287,11 @@ export async function captureAllSections(
   }
 
   const video = getYouTubeVideoElement();
+  if (isAdPlayingOnVideo(video)) {
+    throw new Error(
+      "A YouTube ad is currently playing. Wait for or skip the ad, then generate notes again."
+    );
+  }
   const initialVideoId = getVideoId();
   const origTime = video.currentTime;
   const origMuted = video.muted;
@@ -286,6 +402,8 @@ export function createCaptureBridge(): CaptureBridge {
     getVideoId: () => getVideoId(),
     seekVideoTo,
     captureCurrentFrame,
-    captureAllSections
+    captureAllSections,
+    getVideoDurationSeconds,
+    getVideoChapters
   };
 }

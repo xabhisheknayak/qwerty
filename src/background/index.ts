@@ -35,7 +35,11 @@ async function handleRuntimeMessage(
       const analyzed = await analyzeLectureVideo(
         message.videoUrl,
         settings.apiKey,
-        settings.model
+        settings.model,
+        {
+          videoDurationSeconds: message.videoDurationSeconds,
+          chapters: message.chapters
+        }
       );
       const fallbackTitle = message.videoTitle?.trim();
       const videoTitle =

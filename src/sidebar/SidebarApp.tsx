@@ -322,10 +322,14 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
 
     try {
       const videoUrl = `https://www.youtube.com/watch?v=${targetVideoId}`;
+      const videoDurationSeconds = capture.getVideoDurationSeconds?.() ?? undefined;
+      const chapters = capture.getVideoChapters?.() ?? [];
       const res = await sendRuntimeMessage<AnalyzedPayload>({
         type: "ANALYZE_VIDEO",
         videoUrl,
-        videoTitle: getPageTitle()
+        videoTitle: getPageTitle(),
+        videoDurationSeconds,
+        chapters: chapters.length > 0 ? chapters : undefined
       });
 
       if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {

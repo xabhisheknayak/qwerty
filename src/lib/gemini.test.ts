@@ -138,6 +138,166 @@ describe("gemini lecture analyzer", () => {
     expect(result.sections[1]?.timestampLabel).toBe("04:19");
   });
 
+  it("parses MM:SS and H:MM:SS screenshotTime fields and clamps to maxDurationSeconds", () => {
+    const raw = JSON.stringify({
+      videoTitle: "Distributed Systems",
+      summary: "Raft and Paxos.",
+      sections: [
+        {
+          topicStartTime: "04:00",
+          topicEndTime: "08:30",
+          screenshotTime: "07:45",
+          topic: "Leader Election",
+          notesMarkdown: "Term numbers and RequestVote RPC.",
+          questions: []
+        },
+        {
+          topicStartTime: "1:02:00",
+          topicEndTime: "1:08:00",
+          screenshotTime: "1:06:30",
+          topic: "Log Compaction",
+          notesMarkdown: "Snapshotting state machine.",
+          questions: []
+        }
+      ]
+    });
+
+    const result = parseGeminiLectureResponse(raw, 3900);
+    expect(result.sections[0]?.timestampSeconds).toBe(465);
+    expect(result.sections[0]?.timestampLabel).toBe("07:45");
+    // 1:06:30 = 3990s > maxDurationSeconds (3900s), clamped to 3899.5s (1:04:59)
+    expect(result.sections[1]?.timestampSeconds).toBe(3899.5);
+    expect(result.sections[1]?.timestampLabel).toBe("1:04:59");
+  });
+
+  it("chunks long lectures (>15 min) with video_metadata offsets, normalizes relative timestamps, and falls back if unsupported", async () => {
+    const fetchMock = vi
+      .fn()
+      // Chunk 1 [0s, 600s]
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        videoTitle: "Long Lecture",
+                        summary: "Part 1.",
+                        sections: [
+                          {
+                            topicStartTime: "00:10",
+                            topicEndTime: "04:00",
+                            screenshotTime: "03:45",
+                            topic: "Part 1 Topic",
+                            notesMarkdown: "Intro notes",
+                            questions: []
+                          }
+                        ]
+                      })
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      )
+      // Chunk 2 [600s, 1100s] returns clip-relative 02:00 instead of 12:00 -> shifted to 720s
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        videoTitle: "Long Lecture",
+                        summary: "Part 2.",
+                        sections: [
+                          {
+                            topicStartTime: "00:20",
+                            topicEndTime: "02:30",
+                            screenshotTime: "02:00",
+                            topic: "Part 2 Topic",
+                            notesMarkdown: "Deep notes",
+                            questions: []
+                          }
+                        ]
+                      })
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const chunked = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=longvid",
+      "valid-key",
+      "gemini-3.8-flash",
+      {
+        videoDurationSeconds: 1100,
+        chapters: [{ timestampSeconds: 620, timestampLabel: "10:20", title: "Part 2 Chapter" }],
+        retryDelayMs: () => 0,
+        discoverModelsOnFailure: false
+      }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstPayload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(firstPayload.contents[0].parts[0].video_metadata).toEqual({
+      start_offset: "0s",
+      end_offset: "600s"
+    });
+    const secondPayload = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(secondPayload.contents[0].parts[1].text).toContain("10:20 — Part 2 Chapter");
+
+    expect(chunked.sections).toHaveLength(2);
+    expect(chunked.sections[0]?.timestampSeconds).toBe(225);
+    expect(chunked.sections[1]?.timestampSeconds).toBe(720);
+    expect(chunked.sections[1]?.timestampLabel).toBe("12:00");
+
+    // Fallback to single-pass if video_metadata is rejected with 400
+    const fallbackMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { message: "Unknown name \"video_metadata\" in part" } }),
+          { status: 400 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: SAMPLE_LECTURE_JSON }] } }]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fallbackMock);
+
+    const singleFallback = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=longvid",
+      "valid-key",
+      "gemini-3.8-flash",
+      {
+        videoDurationSeconds: 1100,
+        retryDelayMs: () => 0,
+        discoverModelsOnFailure: false
+      }
+    );
+    expect(singleFallback.videoTitle).toBe("Linear Algebra");
+    expect(fallbackMock).toHaveBeenCalledTimes(2);
+  });
+
   it("throws a descriptive error on malformed JSON", () => {
     expect(() => parseGeminiLectureResponse("{bad json")).toThrow(/malformed JSON/i);
   });

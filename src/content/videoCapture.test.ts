@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureAllSections, formatTimestamp, getVideoId } from "./videoCapture";
+import {
+  captureAllSections,
+  formatTimestamp,
+  getVideoChapters,
+  getVideoDurationSeconds,
+  getVideoId
+} from "./videoCapture";
 import type { LectureSection } from "../types/qwerty";
 
 describe("videoCapture utilities", () => {
@@ -392,5 +398,36 @@ describe("videoCapture utilities", () => {
     expect(captured[0]?.screenshotDataUrl).toBe("data:image/jpeg;base64,FRAME_A");
     expect(captured[1]?.screenshotDataUrl).toBe("data:image/jpeg;base64,FRAME_B");
     expect(captureCount).toBe(3);
+  });
+
+  it("reads video duration and YouTube chapters from the page DOM", () => {
+    const mockVideo = { duration: 1845.2 };
+    const chapterMarkers = [
+      {
+        querySelector: (sel: string) =>
+          sel === "#time"
+            ? { textContent: "00:00" }
+            : { textContent: "Introduction" }
+      },
+      {
+        querySelector: (sel: string) =>
+          sel === "#time"
+            ? { textContent: "12:30" }
+            : { textContent: "Eigenvalues" }
+      }
+    ];
+
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => mockVideo),
+      querySelectorAll: vi.fn((sel: string) =>
+        sel === "ytd-macro-markers-list-item-renderer" ? chapterMarkers : []
+      )
+    });
+
+    expect(getVideoDurationSeconds()).toBe(1845);
+    expect(getVideoChapters()).toEqual([
+      { timestampSeconds: 0, timestampLabel: "00:00", title: "Introduction" },
+      { timestampSeconds: 750, timestampLabel: "12:30", title: "Eigenvalues" }
+    ]);
   });
 });

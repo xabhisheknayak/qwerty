@@ -4,7 +4,8 @@ import {
   type LectureRecord,
   type LectureSection,
   type ModelQuotaCheckResult,
-  type QuestionItem
+  type QuestionItem,
+  type VideoChapter
 } from "../types/qwerty";
 import { formatTimestamp } from "./time";
 
@@ -23,16 +24,22 @@ const NON_LECTURE_MODEL_PATTERN =
   /(embedding|imagen|veo|aqa|tts|robotics|computer-use|native-audio|dialog|bisect)/i;
 
 const PRE_TRANSITION_OFFSET_SECONDS = 0.5;
+const LONG_VIDEO_CHUNK_THRESHOLD_SECONDS = 900;
+const DEFAULT_CHUNK_SECONDS = 600;
+const MAX_CHUNKS = 8;
 
 const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker and textbook author analyzing a YouTube lecture video.
-Watch the ENTIRE lecture carefully from start to finish and produce comprehensive, self-contained study notes with perfectly matched visual screenshot timestamps so a student can master the entire lecture from these notes and screenshots WITHOUT having to watch the video.
+Watch the lecture carefully and produce comprehensive, self-contained study notes with accurately matched visual screenshot timestamps so a student can master the material from these notes and screenshots WITHOUT watching the video.
 
-CRITICAL SCREENSHOT TIMING RULE (Exact Visual Match for Every Topic):
-- For EVERY topic or visual step, inspect the actual video frames and report:
-  1. "topicStartSeconds": exact timestamp (seconds) when teaching of this topic/slide/board begins.
-  2. "topicEndSeconds": exact timestamp (seconds) when the teacher finishes this topic or transitions/clears the board.
-  3. "screenshotSeconds": the EXACT timestamp (in seconds, strictly between topicStartSeconds and topicEndSeconds) when the teacher's completed visual for THIS topic (full whiteboard/chalkboard notes, complete slide, diagram, code, or worked example) is 100% written, sharpest, and completely unobstructed—ideally 1.5 to 4 seconds BEFORE the teacher erases the board, scrolls away, switches slides, or cuts back to a talking-head camera.
-- NEVER pick "screenshotSeconds" while the board is still blank/incomplete, during a transition/fade, after the board has been cleared, or on a talking-head frame when a visual slide/board/code frame exists inside [topicStartSeconds, topicEndSeconds].
+CRITICAL TIMESTAMP & SCREENSHOT TIMING RULES (Zero Drift, Exact Visual Match):
+- Format EVERY timestamp strictly as "MM:SS" (e.g. "04:15") or "H:MM:SS" (e.g. "1:05:10" for videos >= 1 hour) matching the YouTube video player clock directly. NEVER convert timestamps to raw decimal seconds (never write 255 instead of "04:15").
+- Follow strict base-60 clock math: seconds must always be 00–59 (e.g. after 01:59 comes 02:00, NEVER 01:60 or 01:100).
+- Cross-reference both the visual frames (slide changes, board writing, code updates) and the spoken dialogue so timestamps are monotonically increasing and have ZERO progressive drift.
+- For EVERY topic or visual step, report:
+  1. "topicStartTime": exact "MM:SS" when this topic/slide/board begins.
+  2. "topicEndTime": exact "MM:SS" when the teacher finishes this topic or transitions/clears the board.
+  3. "screenshotTime": the EXACT "MM:SS" (strictly inside [topicStartTime, topicEndTime]) when the teacher's completed visual for THIS topic (full whiteboard/chalkboard notes, complete slide, diagram, code, or worked example) is 100% written, sharpest, and completely unobstructed—ideally 2 to 5 seconds BEFORE the teacher erases the board, scrolls away, switches slides, or cuts back to a talking-head camera.
+- NEVER pick "screenshotTime" while the board is still blank/incomplete, during a transition/fade, after the board has been cleared, or on a talking-head frame when a visual slide/board/code frame exists inside [topicStartTime, topicEndTime].
 - If a single topic uses multiple distinct slides, board pages, diagrams, code screens, or worked examples, split it into separate sections—one per distinct visual screen—so EVERY key visual has its own accurately matched screenshot and detailed notes.
 
 DETAILED SELF-CONTAINED NOTES RULE (No Need to Watch the Video):
@@ -50,9 +57,9 @@ Return ONLY valid JSON matching this exact shape:
   "summary": "3-5 sentence comprehensive executive summary covering the lecture's learning goals, key concepts, and main takeaways",
   "sections": [
     {
-      "topicStartSeconds": 12.0,
-      "topicEndSeconds": 125.0,
-      "screenshotSeconds": 118.5,
+      "topicStartTime": "00:12",
+      "topicEndTime": "02:05",
+      "screenshotTime": "01:58",
       "topic": "Descriptive name of the specific topic or visual segment",
       "notesMarkdown": "Comprehensive, self-contained Markdown study notes covering everything taught visually and verbally in this segment, including visual walkthrough, definitions, derivations with LaTeX ($...$ / $$...$$), code blocks, and caveats.",
       "questions": [
@@ -66,10 +73,10 @@ Return ONLY valid JSON matching this exact shape:
 }
 
 Rules:
-- Cover 100% of the lecture chronologically from start to finish—never skip a topic, subtopic, board page, slide, diagram, or solved example.
-- Always set "screenshotSeconds" as a numeric value (in seconds, e.g. 118.5) verified against the actual visual frames inside [topicStartSeconds, topicEndSeconds].
+- Cover 100% of the lecture segment chronologically—never skip a topic, subtopic, board page, slide, diagram, or solved example.
+- Always set "topicStartTime", "topicEndTime", and "screenshotTime" as "MM:SS" (or "H:MM:SS") verified directly against the video timeline.
 - Never invent timestamps beyond the video's duration.
-- Order sections chronologically by screenshotSeconds / topicStartSeconds (number >= 0).
+- Order sections chronologically.
 - Ensure every solved example, exercise, or walkthrough appears in that section's "questions" array with full steps.
 - Output strictly valid RFC 8259 JSON: escape all backslashes inside strings (e.g. "\\\\frac", "\\\\alpha"), double quotes (\\"), and newlines (\\n), with no trailing commas or text outside the JSON object.`;
 
@@ -124,6 +131,10 @@ export interface AnalyzeLectureOptions {
   retryDelayMs?: (attempt: number) => number;
   /** Whether to query /v1beta/models if all preset candidates fail (default: true). */
   discoverModelsOnFailure?: boolean;
+  /** Ground-truth video duration in seconds from the YouTube player, used to anchor & chunk long lectures. */
+  videoDurationSeconds?: number;
+  /** Ground-truth YouTube chapter markers extracted from the watch page DOM. */
+  chapters?: VideoChapter[];
 }
 
 function createSectionId(index: number): string {
@@ -522,7 +533,7 @@ function parseTimestampValue(raw: unknown): number | null {
   if (typeof raw !== "string") {
     return null;
   }
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/^\[|\]$/g, "").trim();
   if (!trimmed) return null;
 
   const numericStr = trimmed.replace(/s$/i, "");
@@ -531,14 +542,16 @@ function parseTimestampValue(raw: unknown): number | null {
     return Number.isFinite(val) && val >= 0 ? val : null;
   }
 
-  const parts = trimmed.split(":");
-  if (parts.length === 2 || parts.length === 3) {
-    const nums = parts.map((p) => Number(p.trim()));
-    if (nums.every((n) => Number.isFinite(n) && n >= 0)) {
+  const clockMatch = trimmed.match(/(\d+(?::\d+){1,2}(?:\.\d+)?)/);
+  if (clockMatch) {
+    const parts = clockMatch[1]!.split(":").map((p) => Number(p));
+    if (parts.every((n) => Number.isFinite(n) && n >= 0)) {
       if (parts.length === 2) {
-        return nums[0]! * 60 + nums[1]!;
+        return parts[0]! * 60 + parts[1]!;
       }
-      return nums[0]! * 3600 + nums[1]! * 60 + nums[2]!;
+      if (parts.length === 3) {
+        return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+      }
     }
   }
 
@@ -549,10 +562,28 @@ function resolveSectionCaptureTimestamp(sec: Record<string, unknown>): {
   timestampSeconds: number;
   derivedFromTopicEnd: boolean;
 } {
-  const startSeconds = parseTimestampValue(sec.topicStartSeconds);
-  const endSeconds = parseTimestampValue(sec.topicEndSeconds);
+  const startSeconds = parseTimestampValue(
+    sec.topicStartTime ??
+      sec.topicStartTimestamp ??
+      sec.topicStartSeconds ??
+      sec.startTime ??
+      sec.startSeconds
+  );
+  const endSeconds = parseTimestampValue(
+    sec.topicEndTime ??
+      sec.topicEndTimestamp ??
+      sec.topicEndSeconds ??
+      sec.endTime ??
+      sec.endSeconds
+  );
   const shotSeconds = parseTimestampValue(
-    sec.screenshotSeconds ?? sec.captureSeconds ?? sec.bestFrameSeconds
+    sec.screenshotTime ??
+      sec.screenshotTimestamp ??
+      sec.screenshotSeconds ??
+      sec.captureTime ??
+      sec.captureSeconds ??
+      sec.bestFrameTime ??
+      sec.bestFrameSeconds
   );
 
   if (shotSeconds !== null) {
@@ -578,7 +609,8 @@ function resolveSectionCaptureTimestamp(sec: Record<string, unknown>): {
     return { timestampSeconds, derivedFromTopicEnd: true };
   }
 
-  const rawSeconds = parseTimestampValue(sec.timestampSeconds) ?? 0;
+  const rawSeconds =
+    parseTimestampValue(sec.timestamp ?? sec.timestampLabel ?? sec.timestampSeconds) ?? 0;
   return {
     timestampSeconds: Number(Math.max(0, rawSeconds).toFixed(2)),
     derivedFromTopicEnd: false
@@ -589,7 +621,8 @@ function resolveSectionCaptureTimestamp(sec: Record<string, unknown>): {
  * Validates and normalizes Gemini's raw JSON text into Qwerty's lecture payload.
  */
 export function parseGeminiLectureResponse(
-  rawText: string
+  rawText: string,
+  maxDurationSeconds?: number
 ): Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt"> {
   const cleaned = stripJsonFences(rawText);
   if (!cleaned) {
@@ -614,20 +647,31 @@ export function parseGeminiLectureResponse(
     throw new Error("Gemini did not detect any lecture sections in this video.");
   }
 
+  const hasMaxDuration =
+    typeof maxDurationSeconds === "number" &&
+    Number.isFinite(maxDurationSeconds) &&
+    maxDurationSeconds > 1;
+  const upperLimit = hasMaxDuration
+    ? Math.max(0, Number((maxDurationSeconds! - PRE_TRANSITION_OFFSET_SECONDS).toFixed(2)))
+    : null;
+
   const sections: LectureSection[] = record.sections
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
     .map((sec, idx) => {
-      const { timestampSeconds, derivedFromTopicEnd } =
+      const { timestampSeconds: rawTs, derivedFromTopicEnd } =
         resolveSectionCaptureTimestamp(sec);
+      const wasClamped = upperLimit !== null && rawTs > upperLimit;
+      const timestampSeconds = wasClamped ? upperLimit! : rawTs;
       const providedLabel =
         typeof sec.timestampLabel === "string" ? sec.timestampLabel.trim() : "";
 
       return {
         id: typeof sec.id === "string" && sec.id.trim() ? sec.id.trim() : createSectionId(idx),
         timestampSeconds,
-        timestampLabel: derivedFromTopicEnd
-          ? formatTimestamp(timestampSeconds)
-          : providedLabel || formatTimestamp(timestampSeconds),
+        timestampLabel:
+          derivedFromTopicEnd || wasClamped
+            ? formatTimestamp(timestampSeconds)
+            : providedLabel || formatTimestamp(timestampSeconds),
         topic: String(sec.topic ?? `Section ${idx + 1}`).trim() || `Section ${idx + 1}`,
         notesMarkdown: String(sec.notesMarkdown ?? "").trim(),
         questions: normalizeQuestions(sec.questions)
@@ -1114,16 +1158,92 @@ interface SingleAttemptError {
   retryable: boolean;
   fallbackEligible: boolean;
   emptyFetchResponse?: boolean;
+  videoMetadataUnsupported?: boolean;
+}
+
+interface VideoSegmentRequest {
+  videoDurationSeconds?: number;
+  chapters?: VideoChapter[];
+  chunkStartSeconds?: number;
+  chunkEndSeconds?: number;
+}
+
+function buildAnalysisPrompt(segment: VideoSegmentRequest): string {
+  const parts: string[] = [LECTURE_ANALYSIS_PROMPT];
+  const duration = segment.videoDurationSeconds;
+  const hasDuration =
+    typeof duration === "number" && Number.isFinite(duration) && duration > 0;
+
+  if (hasDuration) {
+    parts.push(
+      `\nGROUND-TRUTH VIDEO DURATION: Total lecture length is ${formatTimestamp(duration!)} (${Math.round(duration!)} seconds). Every timestamp MUST fall between 00:00 and ${formatTimestamp(duration!)}.`
+    );
+  }
+
+  const allChapters = segment.chapters ?? [];
+  const relevantChapters =
+    segment.chunkStartSeconds !== undefined && segment.chunkEndSeconds !== undefined
+      ? allChapters.filter(
+          (ch) =>
+            ch.timestampSeconds >= segment.chunkStartSeconds! - 30 &&
+            ch.timestampSeconds <= segment.chunkEndSeconds! + 30
+        )
+      : allChapters;
+
+  if (relevantChapters.length > 0) {
+    const chapterLines = relevantChapters
+      .slice(0, 40)
+      .map((ch) => `- ${ch.timestampLabel} — ${ch.title}`);
+    parts.push(
+      `\nGROUND-TRUTH YOUTUBE CHAPTER ANCHORS (verified from the YouTube player — anchor your timeline to these exact timestamps to eliminate drift):\n${chapterLines.join("\n")}`
+    );
+  }
+
+  if (
+    segment.chunkStartSeconds !== undefined &&
+    segment.chunkEndSeconds !== undefined
+  ) {
+    const startLabel = formatTimestamp(segment.chunkStartSeconds);
+    const endLabel = formatTimestamp(segment.chunkEndSeconds);
+    parts.push(
+      `\nSEGMENT WINDOW: Analyze ONLY the lecture window from ${startLabel} to ${endLabel}. Output ALL timestamps ("topicStartTime", "topicEndTime", "screenshotTime") on the FULL ORIGINAL VIDEO TIMELINE (${startLabel} through ${endLabel}).`
+    );
+  }
+
+  return parts.join("\n");
+}
+
+function isVideoMetadataError(status: number, apiMessage: string): boolean {
+  return (
+    status === 400 &&
+    /video_metadata|videoMetadata|start_offset|startOffset|end_offset|endOffset/i.test(
+      apiMessage
+    )
+  );
 }
 
 async function requestGenerateContent(
   trimmedUrl: string,
   trimmedKey: string,
   modelId: string,
-  minimalConfig: boolean
+  minimalConfig: boolean,
+  segment: VideoSegmentRequest = {}
 ): Promise<SingleAttemptResult | SingleAttemptError> {
   const endpoint =
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
+
+  const videoPart: Record<string, unknown> = {
+    file_data: { file_uri: trimmedUrl }
+  };
+  if (
+    segment.chunkStartSeconds !== undefined &&
+    segment.chunkEndSeconds !== undefined
+  ) {
+    videoPart.video_metadata = {
+      start_offset: `${Math.max(0, Math.floor(segment.chunkStartSeconds))}s`,
+      end_offset: `${Math.ceil(segment.chunkEndSeconds)}s`
+    };
+  }
 
   let response: Response;
   try {
@@ -1135,10 +1255,7 @@ async function requestGenerateContent(
       body: JSON.stringify({
         contents: [
           {
-            parts: [
-              { file_data: { file_uri: trimmedUrl } },
-              { text: LECTURE_ANALYSIS_PROMPT }
-            ]
+            parts: [videoPart, { text: buildAnalysisPrompt(segment) }]
           }
         ],
         generationConfig: buildGenerationConfig(modelId, minimalConfig)
@@ -1177,8 +1294,22 @@ async function requestGenerateContent(
 
   if (!response.ok) {
     const apiMessage = body?.error?.message?.trim() ?? "";
+    if (
+      segment.chunkStartSeconds !== undefined &&
+      isVideoMetadataError(response.status, apiMessage)
+    ) {
+      return {
+        kind: "error",
+        status: response.status,
+        apiMessage,
+        mappedError: mapGeminiHttpError(response.status, body, modelId),
+        retryable: false,
+        fallbackEligible: false,
+        videoMetadataUnsupported: true
+      };
+    }
     if (!minimalConfig && isConfigCompatibilityError(response.status, apiMessage)) {
-      return requestGenerateContent(trimmedUrl, trimmedKey, modelId, true);
+      return requestGenerateContent(trimmedUrl, trimmedKey, modelId, true, segment);
     }
     return {
       kind: "error",
@@ -1210,7 +1341,7 @@ async function requestGenerateContent(
     try {
       return {
         kind: "success",
-        lecture: parseGeminiLectureResponse(variant)
+        lecture: parseGeminiLectureResponse(variant, segment.videoDurationSeconds)
       };
     } catch (err) {
       lastParseError = err;
@@ -1235,36 +1366,93 @@ async function requestGenerateContent(
   };
 }
 
-/**
- * Calls Google Gemini generateContent with a YouTube URL to extract structured lecture notes.
- * Automatically retries transient 5xx/503 spikes and falls back across working models.
- */
-export async function analyzeLectureVideo(
-  youtubeUrl: string,
-  apiKey: string,
-  model: string = DEFAULT_MODEL,
-  options: AnalyzeLectureOptions = {}
-): Promise<Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt">> {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) {
-    throw new Error(MISSING_API_KEY_ERROR);
-  }
+function buildVideoChunks(
+  totalDurationSeconds: number
+): Array<{ startSeconds: number; endSeconds: number }> {
+  const chunkSize =
+    totalDurationSeconds > DEFAULT_CHUNK_SECONDS * MAX_CHUNKS
+      ? Math.ceil(totalDurationSeconds / MAX_CHUNKS)
+      : DEFAULT_CHUNK_SECONDS;
 
-  const trimmedUrl = youtubeUrl.trim();
-  if (!trimmedUrl) {
-    throw new Error("No active YouTube lecture URL was provided.");
+  const chunks: Array<{ startSeconds: number; endSeconds: number }> = [];
+  let cursor = 0;
+  while (cursor < totalDurationSeconds) {
+    const nextEnd = Math.min(totalDurationSeconds, cursor + chunkSize);
+    if (totalDurationSeconds - nextEnd > 0 && totalDurationSeconds - nextEnd < 120) {
+      chunks.push({ startSeconds: cursor, endSeconds: totalDurationSeconds });
+      break;
+    }
+    chunks.push({ startSeconds: cursor, endSeconds: nextEnd });
+    cursor = nextEnd;
   }
+  return chunks;
+}
 
-  const primaryModel = normalizeModelId(model) || DEFAULT_MODEL;
-  const fallbackPool = options.fallbackModels ?? [...DEFAULT_FALLBACK_MODELS];
-  const candidateModels = Array.from(
-    new Set([primaryModel, ...fallbackPool.map(normalizeModelId).filter(Boolean)])
+function shiftChunkSectionsIfRelative(
+  sections: LectureSection[],
+  chunkStart: number,
+  chunkEnd: number,
+  totalDuration?: number
+): LectureSection[] {
+  if (chunkStart < 60 || sections.length === 0) {
+    return sections;
+  }
+  const chunkSpan = chunkEnd - chunkStart;
+  const allLookRelative = sections.every(
+    (s) => s.timestampSeconds < chunkStart - 15 && s.timestampSeconds <= chunkSpan + 30
   );
+  if (!allLookRelative) {
+    return sections;
+  }
 
-  const maxRetries = options.maxRetriesPerModel ?? 1;
-  const delayFn = options.retryDelayMs ?? defaultRetryDelayMs;
-  const discoverOnFailure = options.discoverModelsOnFailure ?? true;
+  const maxLimit =
+    totalDuration && totalDuration > 1
+      ? Math.max(0, Number((totalDuration - PRE_TRANSITION_OFFSET_SECONDS).toFixed(2)))
+      : null;
 
+  return sections.map((sec) => {
+    const shifted = Number((sec.timestampSeconds + chunkStart).toFixed(2));
+    const clamped = maxLimit !== null ? Math.min(shifted, maxLimit) : shifted;
+    return {
+      ...sec,
+      timestampSeconds: clamped,
+      timestampLabel: formatTimestamp(clamped)
+    };
+  });
+}
+
+function deduplicateMergedSections(sections: LectureSection[]): LectureSection[] {
+  const sorted = [...sections].sort((a, b) => a.timestampSeconds - b.timestampSeconds);
+  const deduped: LectureSection[] = [];
+  for (const sec of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (
+      prev &&
+      Math.abs(sec.timestampSeconds - prev.timestampSeconds) <= 4 &&
+      sec.topic.trim().toLowerCase() === prev.topic.trim().toLowerCase()
+    ) {
+      if (sec.notesMarkdown.length > prev.notesMarkdown.length) {
+        deduped[deduped.length - 1] = sec;
+      }
+      continue;
+    }
+    deduped.push(sec);
+  }
+  return deduped;
+}
+
+async function analyzeSegmentWithFallbacks(
+  trimmedUrl: string,
+  trimmedKey: string,
+  candidateModels: string[],
+  maxRetries: number,
+  delayFn: (attempt: number) => number,
+  discoverOnFailure: boolean,
+  segment: VideoSegmentRequest
+): Promise<{
+  lecture: Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt">;
+  usedModel: string;
+}> {
   let lastRealError: SingleAttemptError | null = null;
   const triedModels = new Set<string>();
 
@@ -1276,9 +1464,21 @@ export async function analyzeLectureVideo(
     let candidateError: SingleAttemptError | null = previousError;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const result = await requestGenerateContent(trimmedUrl, trimmedKey, candidateModel, false);
+      const result = await requestGenerateContent(
+        trimmedUrl,
+        trimmedKey,
+        candidateModel,
+        false,
+        segment
+      );
       if (result.kind === "success") {
         return result;
+      }
+      if (result.videoMetadataUnsupported) {
+        const err = new Error("VIDEO_METADATA_UNSUPPORTED");
+        (err as Error & { isVideoMetadataUnsupported?: boolean }).isVideoMetadataUnsupported =
+          true;
+        throw err;
       }
       if (result.emptyFetchResponse) {
         throw new Error((candidateError ?? result).mappedError);
@@ -1311,7 +1511,7 @@ export async function analyzeLectureVideo(
   for (const candidateModel of candidateModels) {
     const outcome = await tryCandidate(candidateModel, lastRealError);
     if (outcome.kind === "success") {
-      return outcome.lecture;
+      return { lecture: outcome.lecture, usedModel: candidateModel };
     }
     lastRealError = outcome;
     if (!outcome.fallbackEligible) {
@@ -1326,7 +1526,7 @@ export async function analyzeLectureVideo(
         if (triedModels.has(live.id)) continue;
         const outcome = await tryCandidate(live.id, lastRealError);
         if (outcome.kind === "success") {
-          return outcome.lecture;
+          return { lecture: outcome.lecture, usedModel: live.id };
         }
         lastRealError = outcome;
       }
@@ -1338,4 +1538,128 @@ export async function analyzeLectureVideo(
   throw new Error(
     lastRealError?.mappedError ?? "Gemini failed to analyze this lecture. Please try again."
   );
+}
+
+/**
+ * Calls Google Gemini generateContent with a YouTube URL to extract structured lecture notes.
+ * Automatically retries transient 5xx/503 spikes, falls back across working models, and
+ * chunks long lectures (>15 min) with video_metadata offsets to eliminate timestamp drift.
+ */
+export async function analyzeLectureVideo(
+  youtubeUrl: string,
+  apiKey: string,
+  model: string = DEFAULT_MODEL,
+  options: AnalyzeLectureOptions = {}
+): Promise<Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt">> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    throw new Error(MISSING_API_KEY_ERROR);
+  }
+
+  const trimmedUrl = youtubeUrl.trim();
+  if (!trimmedUrl) {
+    throw new Error("No active YouTube lecture URL was provided.");
+  }
+
+  const primaryModel = normalizeModelId(model) || DEFAULT_MODEL;
+  const fallbackPool = options.fallbackModels ?? [...DEFAULT_FALLBACK_MODELS];
+  let candidateModels = Array.from(
+    new Set([primaryModel, ...fallbackPool.map(normalizeModelId).filter(Boolean)])
+  );
+
+  const maxRetries = options.maxRetriesPerModel ?? 1;
+  const delayFn = options.retryDelayMs ?? defaultRetryDelayMs;
+  const discoverOnFailure = options.discoverModelsOnFailure ?? true;
+  const duration = options.videoDurationSeconds;
+  const chapters = options.chapters;
+
+  if (
+    typeof duration === "number" &&
+    Number.isFinite(duration) &&
+    duration > LONG_VIDEO_CHUNK_THRESHOLD_SECONDS
+  ) {
+    const chunks = buildVideoChunks(duration);
+    const mergedSections: LectureSection[] = [];
+    const summaries: string[] = [];
+    let resolvedTitle = "Untitled Lecture";
+    let videoMetadataRejected = false;
+
+    for (const chunk of chunks) {
+      try {
+        const { lecture, usedModel } = await analyzeSegmentWithFallbacks(
+          trimmedUrl,
+          trimmedKey,
+          candidateModels,
+          maxRetries,
+          delayFn,
+          discoverOnFailure,
+          {
+            videoDurationSeconds: duration,
+            chapters,
+            chunkStartSeconds: chunk.startSeconds,
+            chunkEndSeconds: chunk.endSeconds
+          }
+        );
+
+        // Prefer the model that succeeded for subsequent chunks to keep latency/formatting consistent.
+        candidateModels = [usedModel, ...candidateModels.filter((m) => m !== usedModel)];
+
+        if (
+          resolvedTitle === "Untitled Lecture" &&
+          lecture.videoTitle &&
+          lecture.videoTitle !== "Untitled Lecture"
+        ) {
+          resolvedTitle = lecture.videoTitle;
+        }
+        if (lecture.summary) {
+          summaries.push(lecture.summary);
+        }
+
+        const normalizedSections = shiftChunkSectionsIfRelative(
+          lecture.sections,
+          chunk.startSeconds,
+          chunk.endSeconds,
+          duration
+        );
+        mergedSections.push(...normalizedSections);
+      } catch (err) {
+        if ((err as Error & { isVideoMetadataUnsupported?: boolean })?.isVideoMetadataUnsupported) {
+          videoMetadataRejected = true;
+          break;
+        }
+        // If one chunk had no lecture sections (e.g. silent intro/outro), continue as long as others succeed.
+        if (
+          err instanceof Error &&
+          err.message.includes("did not detect any lecture sections") &&
+          chunks.length > 1
+        ) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!videoMetadataRejected && mergedSections.length > 0) {
+      const uniqueSummaries = Array.from(new Set(summaries));
+      return {
+        videoTitle: resolvedTitle,
+        summary: uniqueSummaries.slice(0, 3).join(" "),
+        sections: deduplicateMergedSections(mergedSections)
+      };
+    }
+  }
+
+  const { lecture } = await analyzeSegmentWithFallbacks(
+    trimmedUrl,
+    trimmedKey,
+    candidateModels,
+    maxRetries,
+    delayFn,
+    discoverOnFailure,
+    {
+      videoDurationSeconds: duration,
+      chapters
+    }
+  );
+  return lecture;
 }
