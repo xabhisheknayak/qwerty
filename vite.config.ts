@@ -6,7 +6,12 @@ import manifest from "./manifest.json" with { type: "json" };
 export default defineConfig({
   plugins: [
     react(),
-    crx({ manifest: manifest as unknown as ManifestV3Export })
+    crx({
+      manifest: manifest as unknown as ManifestV3Export,
+      contentScripts: {
+        standaloneFiles: ["src/content/index.tsx"]
+      }
+    })
   ],
   build: {
     rollupOptions: {
