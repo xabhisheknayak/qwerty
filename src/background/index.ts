@@ -7,8 +7,6 @@ import {
   type QwertySettings
 } from "../types/qwerty";
 
-const RETIRED_DEFAULT_MODELS = new Set(["gemini-2.5-flash", "gemini-2.5-pro"]);
-
 async function readSettings(): Promise<QwertySettings> {
   const stored = await chrome.storage.local.get({
     apiKey: "",
@@ -18,12 +16,12 @@ async function readSettings(): Promise<QwertySettings> {
 
   const rawModel =
     typeof stored.model === "string" && stored.model.trim()
-      ? stored.model.trim()
+      ? stored.model.trim().replace(/^models\//i, "")
       : DEFAULT_MODEL;
 
   return {
     apiKey: typeof stored.apiKey === "string" ? stored.apiKey : "",
-    model: RETIRED_DEFAULT_MODELS.has(rawModel) ? DEFAULT_MODEL : rawModel,
+    model: rawModel || DEFAULT_MODEL,
     sidebarOpen: typeof stored.sidebarOpen === "boolean" ? stored.sidebarOpen : true
   };
 }

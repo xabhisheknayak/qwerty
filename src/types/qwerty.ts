@@ -39,6 +39,10 @@ export const QWERTY_MODEL_OPTIONS = [
     label: "Gemini 3.8 Flash (Recommended — Fast & Multimodal)"
   },
   {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen (Deep Math & Long Lectures — Free/Paid)"
+  },
+  {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6 Flash (Balanced Speed)"
   },
@@ -47,18 +51,47 @@ export const QWERTY_MODEL_OPTIONS = [
     label: "Gemini 3.5 Flash-Lite (Ultra Fast / Low Cost)"
   },
   {
-    id: "gemini-4-hydrogen",
-    label: "Gemini 4 Hydrogen (Deep Math & Long Lectures)"
+    id: "gemini-4-neon",
+    label: "Gemini 4 Neon (Fast Frontier — Paid Tier)"
+  },
+  {
+    id: "gemini-4-argon",
+    label: "Gemini 4 Argon (Efficient Reasoning — Paid Tier)"
   },
   {
     id: "gemini-4-carbon",
-    label: "Gemini 4 Carbon (Frontier Reasoning)"
+    label: "Gemini 4 Carbon (Frontier Reasoning — Paid Tier)"
   }
 ] as const;
 
 export type PresetGeminiModel = (typeof QWERTY_MODEL_OPTIONS)[number]["id"];
 
 export const DEFAULT_MODEL: PresetGeminiModel = "gemini-3.8-flash";
+
+export interface GeminiModelInfo {
+  id: string;
+  displayName: string;
+}
+
+export type ModelQuotaStatus =
+  | "available"
+  | "rate_limited"
+  | "high_demand"
+  | "tier_restricted"
+  | "unavailable"
+  | "invalid_key"
+  | "error";
+
+export interface ModelQuotaCheckResult {
+  modelId: string;
+  status: ModelQuotaStatus;
+  httpStatus?: number;
+  latencyMs?: number;
+  summary: string;
+  quotaMetric?: string;
+  retryAfterSeconds?: number;
+  checkedAt: number;
+}
 
 export interface QwertySettings {
   apiKey: string;

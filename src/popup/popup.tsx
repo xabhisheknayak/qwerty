@@ -1,28 +1,63 @@
 import {
+  Activity,
   Check,
   Eye,
   EyeOff,
   FileText,
   KeyRound,
   PanelRight,
+  RefreshCw,
   Trash2
 } from "lucide-react";
-import { StrictMode, useCallback, useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../index.css";
 import { deleteLecture, listLectures } from "../lib/db";
+import { checkAllModelsQuota, listAvailableGeminiModels } from "../lib/gemini";
 import {
   DEFAULT_MODEL,
   QWERTY_MODEL_OPTIONS,
   type ChromeMessage,
-  type LectureRecord
+  type GeminiModelInfo,
+  type LectureRecord,
+  type ModelQuotaCheckResult,
+  type ModelQuotaStatus
 } from "../types/qwerty";
 
 const CUSTOM_SENTINEL = "__custom__";
-const RETIRED_DEFAULT_MODELS = new Set(["gemini-2.5-flash", "gemini-2.5-pro"]);
 
-function isPresetModel(value: string): boolean {
-  return QWERTY_MODEL_OPTIONS.some((opt) => opt.id === value);
+function getQuotaBadgeClass(status: ModelQuotaStatus): string {
+  switch (status) {
+    case "available":
+      return "border-qwerty-sage/40 bg-qwerty-sageSurface text-qwerty-sage";
+    case "high_demand":
+      return "border-qwerty-goldBorder bg-qwerty-warnSurface text-qwerty-gold";
+    case "rate_limited":
+    case "tier_restricted":
+    case "unavailable":
+    case "invalid_key":
+    case "error":
+      return "border-qwerty-dangerBorder bg-qwerty-dangerSurface text-qwerty-danger";
+  }
+}
+
+function getQuotaBadgeLabel(item: ModelQuotaCheckResult): string {
+  switch (item.status) {
+    case "available":
+      return item.latencyMs ? `OK · ${item.latencyMs}ms` : "OK";
+    case "high_demand":
+      return "503 High Demand";
+    case "rate_limited":
+      return item.retryAfterSeconds ? `429 · ${item.retryAfterSeconds}s` : "429 Quota";
+    case "tier_restricted":
+      return "403 Tier";
+    case "unavailable":
+      return "404 N/A";
+    case "invalid_key":
+      return "Bad Key";
+    case "error":
+      return item.httpStatus ? `HTTP ${item.httpStatus}` : "Error";
+  }
 }
 
 function PopupApp() {
@@ -31,9 +66,28 @@ function PopupApp() {
   const [selectedPreset, setSelectedPreset] = useState<string>(DEFAULT_MODEL);
   const [customModel, setCustomModel] = useState("");
   const [savedModel, setSavedModel] = useState<string>(DEFAULT_MODEL);
+  const [liveModels, setLiveModels] = useState<GeminiModelInfo[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
+  const [quotaResults, setQuotaResults] = useState<ModelQuotaCheckResult[]>([]);
+  const [isCheckingQuota, setIsCheckingQuota] = useState(false);
+  const [quotaFeedback, setQuotaFeedback] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [tabFeedback, setTabFeedback] = useState<string | null>(null);
   const [lectures, setLectures] = useState<LectureRecord[]>([]);
+
+  const modelOptions = useMemo(() => {
+    const merged = new Map<string, string>();
+    for (const opt of QWERTY_MODEL_OPTIONS) {
+      merged.set(opt.id, opt.label);
+    }
+    for (const live of liveModels) {
+      if (!merged.has(live.id)) {
+        merged.set(live.id, `${live.displayName} (${live.id})`);
+      }
+    }
+    return Array.from(merged.entries()).map(([id, label]) => ({ id, label }));
+  }, [liveModels]);
 
   const loadData = useCallback(async () => {
     try {
@@ -44,15 +98,13 @@ function PopupApp() {
       const storedKey = typeof stored.apiKey === "string" ? stored.apiKey : "";
       const rawStoredModel =
         typeof stored.model === "string" && stored.model.trim()
-          ? stored.model.trim()
+          ? stored.model.trim().replace(/^models\//i, "")
           : DEFAULT_MODEL;
-      const storedModel = RETIRED_DEFAULT_MODELS.has(rawStoredModel)
-        ? DEFAULT_MODEL
-        : rawStoredModel;
+      const storedModel = rawStoredModel || DEFAULT_MODEL;
 
       setApiKey(storedKey);
       setSavedModel(storedModel);
-      if (isPresetModel(storedModel)) {
+      if (QWERTY_MODEL_OPTIONS.some((opt) => opt.id === storedModel)) {
         setSelectedPreset(storedModel);
         setCustomModel("");
       } else {
@@ -75,6 +127,65 @@ function PopupApp() {
     selectedPreset === CUSTOM_SENTINEL
       ? customModel.trim().replace(/^models\//i, "") || DEFAULT_MODEL
       : selectedPreset;
+
+  const handleFetchModels = async () => {
+    setModelsFeedback(null);
+    if (!apiKey.trim()) {
+      setModelsFeedback("Enter your Gemini API key first.");
+      return;
+    }
+    setIsLoadingModels(true);
+    try {
+      const available = await listAvailableGeminiModels(apiKey);
+      setLiveModels(available);
+      if (available.length === 0) {
+        setModelsFeedback("No generateContent Gemini models returned for this key.");
+      } else {
+        setModelsFeedback(`Loaded ${available.length} available models for your key.`);
+        if (selectedPreset === CUSTOM_SENTINEL && available.some((m) => m.id === effectiveModel)) {
+          setSelectedPreset(effectiveModel);
+          setCustomModel("");
+        }
+      }
+    } catch (err) {
+      setModelsFeedback(err instanceof Error ? err.message : "Failed to load models.");
+    } finally {
+      setIsLoadingModels(false);
+    }
+  };
+
+  const handleCheckQuota = async () => {
+    setQuotaFeedback(null);
+    if (!apiKey.trim()) {
+      setQuotaFeedback("Enter your Gemini API key first.");
+      return;
+    }
+    setIsCheckingQuota(true);
+    try {
+      const targetModels = [
+        effectiveModel,
+        ...modelOptions.map((opt) => opt.id)
+      ];
+      const results = await checkAllModelsQuota(apiKey, targetModels);
+      setQuotaResults(results);
+      const okCount = results.filter((item) => item.status === "available").length;
+      setQuotaFeedback(`${okCount}/${results.length} checked models ready right now.`);
+    } catch (err) {
+      setQuotaFeedback(err instanceof Error ? err.message : "Failed to check model quota.");
+    } finally {
+      setIsCheckingQuota(false);
+    }
+  };
+
+  const handleSelectModel = (modelId: string) => {
+    if (modelOptions.some((opt) => opt.id === modelId)) {
+      setSelectedPreset(modelId);
+      setCustomModel("");
+    } else {
+      setSelectedPreset(CUSTOM_SENTINEL);
+      setCustomModel(modelId);
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,25 +288,96 @@ function PopupApp() {
         </div>
 
         <div>
-          <label
-            htmlFor="gemini-model"
-            className="mb-1 block text-[11px] font-medium text-qwerty-text"
-          >
-            Gemini Model
-          </label>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label
+              htmlFor="gemini-model"
+              className="block text-[11px] font-medium text-qwerty-text"
+            >
+              Gemini Model
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleFetchModels()}
+                disabled={isLoadingModels || isCheckingQuota}
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-qwerty-gold hover:underline disabled:opacity-60"
+              >
+                <RefreshCw className={`h-2.5 w-2.5 ${isLoadingModels ? "animate-spin" : ""}`} />
+                {isLoadingModels ? "Loading..." : "Check Models"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCheckQuota()}
+                disabled={isCheckingQuota || isLoadingModels}
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-qwerty-sage hover:underline disabled:opacity-60"
+              >
+                <Activity className={`h-2.5 w-2.5 ${isCheckingQuota ? "animate-pulse" : ""}`} />
+                {isCheckingQuota ? "Probing..." : "Live Quota"}
+              </button>
+            </div>
+          </div>
           <select
             id="gemini-model"
             value={selectedPreset}
             onChange={(e) => setSelectedPreset(e.target.value)}
             className="w-full rounded-lg border border-qwerty-border bg-qwerty-recessed px-2.5 py-1.5 text-xs text-qwerty-text focus:border-qwerty-accent focus:outline-none"
           >
-            {QWERTY_MODEL_OPTIONS.map((opt) => (
+            {modelOptions.map((opt) => (
               <option key={opt.id} value={opt.id}>
                 {opt.label}
               </option>
             ))}
             <option value={CUSTOM_SENTINEL}>Custom model ID...</option>
           </select>
+
+          {modelsFeedback && (
+            <p className="mt-1 text-[10px] text-qwerty-gold">{modelsFeedback}</p>
+          )}
+          {quotaFeedback && (
+            <p className="mt-1 text-[10px] text-qwerty-sage">{quotaFeedback}</p>
+          )}
+
+          {quotaResults.length > 0 && (
+            <div className="mt-1.5 rounded-lg border border-qwerty-border bg-qwerty-surface p-2">
+              <div className="qwerty-scroll max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                {quotaResults.map((item) => (
+                  <div
+                    key={item.modelId}
+                    className="flex items-start justify-between gap-2 rounded border border-qwerty-border bg-qwerty-recessed px-2 py-1"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-mono text-[10px] text-qwerty-text">
+                          {item.modelId}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded border px-1 py-0.5 text-[9px] font-medium ${getQuotaBadgeClass(item.status)}`}
+                        >
+                          {getQuotaBadgeLabel(item)}
+                        </span>
+                      </div>
+                      <p className="truncate text-[9px] text-qwerty-muted" title={item.summary}>
+                        {item.summary}
+                        {item.quotaMetric ? ` (${item.quotaMetric})` : ""}
+                      </p>
+                    </div>
+                    {item.status === "available" && effectiveModel !== item.modelId && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectModel(item.modelId)}
+                        className="shrink-0 rounded border border-qwerty-goldBorder bg-qwerty-goldSurface px-1.5 py-0.5 text-[9px] font-medium text-qwerty-gold hover:border-qwerty-gold"
+                      >
+                        Use
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[9px] leading-tight text-qwerty-subtle">
+                Probes 1 minimal request per model. Exact RPM/RPD counters are only visible in Google AI Studio.
+              </p>
+            </div>
+          )}
 
           {selectedPreset === CUSTOM_SENTINEL && (
             <div className="mt-1.5 space-y-1">

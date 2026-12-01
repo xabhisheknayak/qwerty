@@ -1,9 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   analyzeLectureVideo,
+  buildGenerationConfig,
+  checkAllModelsQuota,
+  checkModelQuota,
+  listAvailableGeminiModels,
   MISSING_API_KEY_ERROR,
   parseGeminiLectureResponse
 } from "./gemini";
+
+const SAMPLE_LECTURE_JSON = JSON.stringify({
+  videoTitle: "Linear Algebra",
+  summary: "Eigenvalues and eigenvectors.",
+  sections: [
+    {
+      timestampSeconds: 42,
+      timestampLabel: "00:42",
+      topic: "Characteristic Polynomial",
+      notesMarkdown: "$\\det(A - \\lambda I) = 0$",
+      questions: []
+    }
+  ]
+});
 
 describe("gemini lecture analyzer", () => {
   afterEach(() => {
@@ -46,6 +64,291 @@ describe("gemini lecture analyzer", () => {
 
   it("throws a descriptive error on malformed JSON", () => {
     expect(() => parseGeminiLectureResponse("{bad json")).toThrow(/malformed JSON/i);
+  });
+
+  it("builds version-appropriate generationConfig without deprecated temperature on 3.x/4.x", () => {
+    expect(buildGenerationConfig("gemini-2.5-flash")).toEqual({
+      responseMimeType: "application/json",
+      temperature: 0.2
+    });
+    expect(buildGenerationConfig("gemini-3.8-flash")).toEqual({
+      responseMimeType: "application/json"
+    });
+    expect(buildGenerationConfig("gemini-4-hydrogen")).toEqual({
+      responseMimeType: "application/json",
+      thinkingConfig: {
+        thinkingLevel: "low",
+        includeThoughts: false
+      }
+    });
+    expect(buildGenerationConfig("gemini-4-hydrogen", true)).toEqual({
+      responseMimeType: "application/json"
+    });
+  });
+
+  it("ignores thought parts returned by higher thinking models", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { thought: true, text: "Let me analyze the video timestamps first..." },
+                  { text: SAMPLE_LECTURE_JSON }
+                ]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-4-hydrogen",
+      { retryDelayMs: () => 0 }
+    );
+    expect(result.videoTitle).toBe("Linear Algebra");
+    expect(result.sections).toHaveLength(1);
+  });
+
+  it("retries with minimal generationConfig when a model rejects optional config fields", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: "Unknown name \"thinkingConfig\" in generationConfig" }
+          }),
+          { status: 400 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: SAMPLE_LECTURE_JSON }] } }]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-4-hydrogen",
+      { retryDelayMs: () => 0, discoverModelsOnFailure: false }
+    );
+    expect(result.videoTitle).toBe("Linear Algebra");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(secondBody.generationConfig).toEqual({ responseMimeType: "application/json" });
+  });
+
+  it("retries HTTP 503 high demand and falls back to another working model", async () => {
+    const fetchMock = vi
+      .fn()
+      // Primary model fails twice with 503 (initial + 1 retry)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: "This model is currently experiencing high demand." }
+          }),
+          { status: 503 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: "This model is currently experiencing high demand." }
+          }),
+          { status: 503 }
+        )
+      )
+      // Fallback model succeeds
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: SAMPLE_LECTURE_JSON }] } }]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-3.8-flash",
+      {
+        fallbackModels: ["gemini-4-hydrogen"],
+        maxRetriesPerModel: 1,
+        retryDelayMs: () => 0,
+        discoverModelsOnFailure: false
+      }
+    );
+
+    expect(result.videoTitle).toBe("Linear Algebra");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("gemini-4-hydrogen:generateContent");
+  });
+
+  it("falls back when a paid-tier model returns HTTP 403 tier restriction", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: "Model gemini-4-carbon is not available on the Free tier." }
+          }),
+          { status: 403 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: SAMPLE_LECTURE_JSON }] } }]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-4-carbon",
+      {
+        fallbackModels: ["gemini-4-hydrogen"],
+        retryDelayMs: () => 0,
+        discoverModelsOnFailure: false
+      }
+    );
+
+    expect(result.videoTitle).toBe("Linear Algebra");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("gemini-4-hydrogen:generateContent");
+  });
+
+  it("lists and sorts generateContent-capable Gemini models for an API key", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: "models/gemini-3.6-flash",
+                displayName: "Gemini 3.6 Flash",
+                supportedGenerationMethods: ["generateContent"]
+              },
+              {
+                name: "models/text-embedding-004",
+                displayName: "Text Embedding",
+                supportedGenerationMethods: ["embedContent"]
+              },
+              {
+                name: "models/gemini-4-hydrogen",
+                displayName: "Gemini 4 Hydrogen",
+                supportedGenerationMethods: ["generateContent", "countTokens"]
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      )
+    );
+
+    const models = await listAvailableGeminiModels("valid-key");
+    expect(models.map((m) => m.id)).toEqual(["gemini-4-hydrogen", "gemini-3.6-flash"]);
+  });
+
+  it("checks live quota status including 200 available, 429 QuotaFailure details, and 503 high demand", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "OK" }] } }] }), {
+            status: 200
+          })
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              error: {
+                message: "Quota exceeded for metric.",
+                details: [
+                  {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    violations: [
+                      {
+                        quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                        quotaValue: "0"
+                      }
+                    ]
+                  },
+                  {
+                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                    retryDelay: "28s"
+                  }
+                ]
+              }
+            }),
+            { status: 429 }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({ error: { message: "Model experiencing high demand." } }),
+            { status: 503 }
+          )
+        )
+    );
+
+    const results = await checkAllModelsQuota("valid-key", [
+      "gemini-4-hydrogen",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen"
+    ]);
+
+    expect(results).toHaveLength(3);
+    expect(results[0]?.status).toBe("available");
+    expect(results[0]?.latencyMs).toBeGreaterThan(0);
+    expect(results[1]?.status).toBe("rate_limited");
+    expect(results[1]?.quotaMetric).toBe("generate_content_free_tier_requests");
+    expect(results[1]?.retryAfterSeconds).toBe(28);
+    expect(results[1]?.summary).toMatch(/Zero quota/i);
+    expect(results[2]?.status).toBe("high_demand");
+  });
+
+  it("stops batch quota probing early when API key is invalid", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: { message: "API key not valid." } }), {
+          status: 400
+        })
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const single = await checkModelQuota("bad-key", "gemini-3.8-flash");
+    expect(single.status).toBe("invalid_key");
+
+    fetchMock.mockClear();
+    const batch = await checkAllModelsQuota("bad-key", [
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite"
+    ]);
+    expect(batch).toHaveLength(3);
+    expect(batch[0]?.status).toBe("invalid_key");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("fails immediately with MISSING_API_KEY_ERROR when key is blank", async () => {
