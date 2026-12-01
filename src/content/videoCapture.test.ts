@@ -148,4 +148,81 @@ describe("videoCapture utilities", () => {
     expect(mockVideo.play).not.toHaveBeenCalled();
     expect(mockVideo.pause).toHaveBeenCalled();
   });
+
+  it("aborts capture without restoring stale playback state when SPA navigation changes videoId", async () => {
+    vi.useFakeTimers();
+
+    const mockWindow = { location: { search: "?v=videoA" } };
+    vi.stubGlobal("window", mockWindow);
+
+    let currentTime = 10;
+    const listeners = new Map<string, Array<() => void>>();
+
+    const mockVideo = {
+      get currentTime() {
+        return currentTime;
+      },
+      set currentTime(val: number) {
+        currentTime = val;
+        // Simulate SPA navigation to videoB right after first seek starts
+        mockWindow.location.search = "?v=videoB";
+        setTimeout(() => {
+          const handlers = listeners.get("seeked") ?? [];
+          listeners.delete("seeked");
+          handlers.forEach((fn) => fn());
+        }, 20);
+      },
+      duration: 600,
+      readyState: 4,
+      muted: false,
+      paused: false,
+      videoWidth: 1280,
+      videoHeight: 720,
+      pause: vi.fn(() => {
+        mockVideo.paused = true;
+      }),
+      play: vi.fn(async () => {
+        mockVideo.paused = false;
+      }),
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      removeEventListener: vi.fn()
+    };
+
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => mockVideo),
+      createElement: vi.fn()
+    });
+
+    const sections: LectureSection[] = [
+      {
+        id: "s1",
+        timestampSeconds: 120,
+        timestampLabel: "02:00",
+        topic: "Slide 1",
+        notesMarkdown: "Notes",
+        questions: []
+      },
+      {
+        id: "s2",
+        timestampSeconds: 240,
+        timestampLabel: "04:00",
+        topic: "Slide 2",
+        notesMarkdown: "Notes 2",
+        questions: []
+      }
+    ];
+
+    const promise = captureAllSections(sections, vi.fn());
+    await vi.runAllTimersAsync();
+    const result = await promise;
+
+    expect(result).toHaveLength(0);
+    // Should NOT seek back to old videoA origTime (10) after navigating to videoB
+    expect(mockVideo.currentTime).toBe(120);
+    expect(mockVideo.play).not.toHaveBeenCalled();
+  });
 });

@@ -87,6 +87,19 @@ function mountQwerty(): void {
   const appRootEl = document.createElement("div");
   appRootEl.style.fontFamily =
     "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+
+  // Prevent typing inside the Shadow DOM (e.g. f, m, k, space, digits) from
+  // bubbling out to YouTube's global player keyboard shortcut handlers.
+  const stopYouTubeShortcutLeak = (event: KeyboardEvent) => {
+    if (event.altKey && event.code === "KeyS") {
+      return;
+    }
+    event.stopPropagation();
+  };
+  appRootEl.addEventListener("keydown", stopYouTubeShortcutLeak);
+  appRootEl.addEventListener("keyup", stopYouTubeShortcutLeak);
+  appRootEl.addEventListener("keypress", stopYouTubeShortcutLeak);
+
   shadowRoot.appendChild(appRootEl);
 
   attachHostToActiveRoot(host);

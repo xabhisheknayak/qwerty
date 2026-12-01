@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Expand, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { renderMarkdownWithKatex } from "../lib/markdown";
 import type { LectureSection } from "../types/qwerty";
 import { EditorBlock } from "./EditorBlock";
@@ -19,6 +19,20 @@ export function SectionCard({
 }: SectionCardProps) {
   const [showExpandedShot, setShowExpandedShot] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(true);
+
+  useEffect(() => {
+    if (!showExpandedShot) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setShowExpandedShot(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [showExpandedShot]);
 
   const renderedQuestions = useMemo(
     () =>
@@ -139,7 +153,7 @@ export function SectionCard({
       {showExpandedShot && section.screenshotDataUrl && (
         <div
           onClick={() => setShowExpandedShot(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-qwerty-recessed p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-qwerty-recessed/90 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}

@@ -137,5 +137,11 @@
   .qwerty-print-section {
     break-inside: avoid;
     page-break-inside: avoid;
+    box-shadow: none !important;
+  }
+
+  .qwerty-print-section img {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

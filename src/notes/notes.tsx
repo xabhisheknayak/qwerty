@@ -195,7 +195,7 @@ function NotesApp() {
               className="qwerty-print-section rounded-2xl border border-qwerty-paperBorder bg-qwerty-paperCard p-6 shadow-sm"
             >
               <div className="mb-4 flex flex-wrap items-center gap-2.5 border-b border-qwerty-paperBorder pb-3">
-                <span className="rounded-md bg-qwerty-goldSurface px-2.5 py-1 font-mono text-xs font-semibold text-qwerty-gold">
+                <span className="rounded-md border border-qwerty-paperQaBorder bg-qwerty-paperQaBg px-2.5 py-1 font-mono text-xs font-semibold text-qwerty-paperGoldInk">
                   [{section.timestampLabel}]
                 </span>
                 <h2 className="text-lg font-bold text-qwerty-paperInk">

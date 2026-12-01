@@ -33,7 +33,7 @@ async function sendRuntimeMessage<T>(
 
 function getPageTitle(): string {
   const h1 = document.querySelector<HTMLElement>(
-    "h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string"
+    "h1.ytd-watch-metadata yt-formatted-string, #above-the-fold #title yt-formatted-string, h1.title yt-formatted-string"
   );
   const raw = h1?.textContent?.trim() || document.title.replace(/ - YouTube$/, "").trim();
   return raw || "YouTube Lecture";
@@ -69,6 +69,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
   isGeneratingRef.current = isGenerating;
   const activeVideoIdRef = useRef<string | null>(activeVideoId);
   activeVideoIdRef.current = activeVideoId;
+  const generationRunIdRef = useRef(0);
 
   const updateSidebarOpen = useCallback((nextOpen: boolean) => {
     setIsOpen(nextOpen);
@@ -95,8 +96,35 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
     } catch {
       // Ignore when chrome.storage is unavailable.
     }
+
+    const handleStorageChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string
+    ) => {
+      if (areaName !== "local") return;
+      const newKey = changes.apiKey?.newValue;
+      if (typeof newKey === "string" && newKey.trim()) {
+        setMissingApiKey(false);
+      }
+      const newOpen = changes.sidebarOpen?.newValue;
+      if (typeof newOpen === "boolean") {
+        setIsOpen(newOpen);
+      }
+    };
+
+    try {
+      chrome.storage?.onChanged?.addListener(handleStorageChange);
+    } catch {
+      // Ignore when chrome.storage.onChanged is unavailable.
+    }
+
     return () => {
       cancelled = true;
+      try {
+        chrome.storage?.onChanged?.removeListener(handleStorageChange);
+      } catch {
+        // Ignore cleanup errors.
+      }
     };
   }, []);
 
@@ -158,6 +186,8 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
       }
     }
 
+    generationRunIdRef.current += 1;
+    setIsGenerating(false);
     setErrorMsg(null);
     setMissingApiKey(false);
     setProgress(null);
@@ -284,6 +314,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
     const targetVideoId = activeVideoIdRef.current;
     if (!targetVideoId || isGenerating) return;
 
+    const runId = ++generationRunIdRef.current;
     setErrorMsg(null);
     setMissingApiKey(false);
     setIsGenerating(true);
@@ -297,7 +328,9 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
         videoTitle: getPageTitle()
       });
 
-      if (activeVideoIdRef.current !== targetVideoId) return;
+      if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {
+        return;
+      }
 
       if (!res.ok) {
         if (res.error.includes("MISSING_API_KEY")) {
@@ -314,13 +347,17 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
       const capturedSections = await capture.captureAllSections(
         analyzed.sections,
         (msg, pct) => {
-          if (activeVideoIdRef.current !== targetVideoId) return;
+          if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {
+            return;
+          }
           const scaled = 25 + Math.round(pct * 0.7);
           setProgress({ msg, pct: scaled });
         }
       );
 
-      if (activeVideoIdRef.current !== targetVideoId) return;
+      if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {
+        return;
+      }
 
       const existingManualSnaps =
         lectureRef.current && lectureRef.current.videoId === targetVideoId
@@ -341,18 +378,20 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
       setProgress({ msg: "Saving lecture notebook...", pct: 98 });
       setLecture(nextRecord);
       await persistLecture(nextRecord);
-      if (activeVideoIdRef.current === targetVideoId) {
+      if (activeVideoIdRef.current === targetVideoId && generationRunIdRef.current === runId) {
         setProgress(null);
       }
     } catch (err) {
-      if (activeVideoIdRef.current === targetVideoId) {
+      if (activeVideoIdRef.current === targetVideoId && generationRunIdRef.current === runId) {
         setErrorMsg(
           err instanceof Error ? err.message : "Failed to generate lecture notes."
         );
       }
     } finally {
-      setIsGenerating(false);
-      setProgress(null);
+      if (generationRunIdRef.current === runId) {
+        setIsGenerating(false);
+        setProgress(null);
+      }
     }
   };
 

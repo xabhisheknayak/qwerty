@@ -139,9 +139,13 @@ export async function captureAllSections(
   }
 
   const video = getYouTubeVideoElement();
+  const initialVideoId = getVideoId();
   const origTime = video.currentTime;
   const origMuted = video.muted;
   const origPaused = video.paused;
+
+  const hasNavigatedAway = () =>
+    Boolean(initialVideoId && getVideoId() !== initialVideoId);
 
   const updated: LectureSection[] = [];
 
@@ -150,6 +154,10 @@ export async function captureAllSections(
     video.pause();
 
     for (let i = 0; i < sections.length; i += 1) {
+      if (hasNavigatedAway()) {
+        break;
+      }
+
       const section = sections[i];
       onProgress(
         `Capturing slide ${i + 1}/${sections.length} (${section.timestampLabel})...`,
@@ -157,6 +165,10 @@ export async function captureAllSections(
       );
 
       await waitForSeekAndReady(video, section.timestampSeconds);
+
+      if (hasNavigatedAway()) {
+        break;
+      }
 
       let screenshotDataUrl = section.screenshotDataUrl;
       try {
@@ -177,14 +189,16 @@ export async function captureAllSections(
       );
     }
   } finally {
-    video.currentTime = origTime;
-    video.muted = origMuted;
-    if (!origPaused) {
-      void video.play().catch(() => {
-        // Autoplay policies or tab backgrounding may reject play() silently.
-      });
-    } else {
-      video.pause();
+    if (!hasNavigatedAway()) {
+      video.currentTime = origTime;
+      video.muted = origMuted;
+      if (!origPaused) {
+        void video.play().catch(() => {
+          // Autoplay policies or tab backgrounding may reject play() silently.
+        });
+      } else {
+        video.pause();
+      }
     }
   }
 

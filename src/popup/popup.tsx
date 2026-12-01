@@ -20,6 +20,7 @@ import {
   type ChromeMessage,
   type GeminiModelInfo,
   type LectureRecord,
+  type MessageResponse,
   type ModelQuotaCheckResult,
   type ModelQuotaStatus
 } from "../types/qwerty";
@@ -74,6 +75,7 @@ function PopupApp() {
   const [quotaFeedback, setQuotaFeedback] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [tabFeedback, setTabFeedback] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [lectures, setLectures] = useState<LectureRecord[]>([]);
 
   const modelOptions = useMemo(() => {
@@ -93,7 +95,8 @@ function PopupApp() {
     try {
       const stored = await chrome.storage.local.get({
         apiKey: "",
-        model: DEFAULT_MODEL
+        model: DEFAULT_MODEL,
+        sidebarOpen: true
       });
       const storedKey = typeof stored.apiKey === "string" ? stored.apiKey : "";
       const rawStoredModel =
@@ -104,6 +107,7 @@ function PopupApp() {
 
       setApiKey(storedKey);
       setSavedModel(storedModel);
+      setSidebarOpen(typeof stored.sidebarOpen === "boolean" ? stored.sidebarOpen : true);
       if (QWERTY_MODEL_OPTIONS.some((opt) => opt.id === storedModel)) {
         setSelectedPreset(storedModel);
         setCustomModel("");
@@ -215,8 +219,18 @@ function PopupApp() {
       }
 
       const msg: ChromeMessage = { type: "TOGGLE_SIDEBAR" };
-      await chrome.tabs.sendMessage(activeTab.id, msg);
-      setTabFeedback("Toggled Qwerty sidebar.");
+      const response = (await chrome.tabs.sendMessage(
+        activeTab.id,
+        msg
+      )) as MessageResponse<{ open: boolean }> | undefined;
+      if (response?.ok && typeof response.data?.open === "boolean") {
+        setSidebarOpen(response.data.open);
+        setTabFeedback(
+          response.data.open ? "Sidebar reopened." : "Sidebar minimized."
+        );
+      } else {
+        setTabFeedback("Toggled Qwerty sidebar.");
+      }
     } catch {
       setTabFeedback("Reload the YouTube tab once to connect Qwerty.");
     }
@@ -434,7 +448,9 @@ function PopupApp() {
           className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-qwerty-borderStrong bg-qwerty-surface px-3 py-1.5 text-xs font-medium text-qwerty-text transition hover:bg-qwerty-border"
         >
           <PanelRight className="h-3.5 w-3.5 text-qwerty-gold" />
-          Toggle Sidebar on Current Video
+          {sidebarOpen
+            ? "Hide Sidebar on Current Video"
+            : "Reopen Sidebar on Current Video"}
         </button>
         {tabFeedback && (
           <p className="mt-1.5 text-center text-[11px] text-qwerty-muted">
