@@ -62,6 +62,50 @@ describe("gemini lecture analyzer", () => {
     expect(result.sections[1]?.questions[0]?.solution).toBe("3x^2");
   });
 
+  it("captures each topic 0.5 seconds before topicEndSeconds transition and preserves sub-second precision", () => {
+    const raw = JSON.stringify({
+      videoTitle: "Physics Mechanics",
+      summary: "Kinematics and Newton's laws.",
+      sections: [
+        {
+          topicStartSeconds: 120.0,
+          topicEndSeconds: 245.8,
+          topic: "Newton's Second Law",
+          notesMarkdown: "$F = ma$",
+          questions: []
+        },
+        {
+          topicStartSeconds: 5.0,
+          topicEndSeconds: 120.0,
+          topic: "Velocity and Acceleration",
+          notesMarkdown: "$a = \\frac{dv}{dt}$",
+          questions: []
+        },
+        {
+          topicStartSeconds: 0.0,
+          topicEndSeconds: 0.2,
+          topic: "Quick Intro",
+          notesMarkdown: "Course outline",
+          questions: []
+        }
+      ]
+    });
+
+    const result = parseGeminiLectureResponse(raw);
+    expect(result.sections).toHaveLength(3);
+    expect(result.sections[0]?.topic).toBe("Quick Intro");
+    expect(result.sections[0]?.timestampSeconds).toBe(0);
+    expect(result.sections[0]?.timestampLabel).toBe("00:00");
+
+    expect(result.sections[1]?.topic).toBe("Velocity and Acceleration");
+    expect(result.sections[1]?.timestampSeconds).toBe(119.5);
+    expect(result.sections[1]?.timestampLabel).toBe("01:59");
+
+    expect(result.sections[2]?.topic).toBe("Newton's Second Law");
+    expect(result.sections[2]?.timestampSeconds).toBe(245.3);
+    expect(result.sections[2]?.timestampLabel).toBe("04:05");
+  });
+
   it("throws a descriptive error on malformed JSON", () => {
     expect(() => parseGeminiLectureResponse("{bad json")).toThrow(/malformed JSON/i);
   });

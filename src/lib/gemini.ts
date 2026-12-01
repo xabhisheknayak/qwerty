@@ -22,10 +22,16 @@ const RETRYABLE_HTTP_STATUSES = new Set([500, 502, 503, 504]);
 const NON_LECTURE_MODEL_PATTERN =
   /(embedding|imagen|veo|aqa|tts|robotics|computer-use|native-audio|dialog|bisect)/i;
 
-const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker analyzing a YouTube lecture video.
-Watch the entire lecture carefully and detect EVERY distinct slide change, whiteboard update, diagram, topic transition, and solved problem/example.
+const PRE_TRANSITION_OFFSET_SECONDS = 0.5;
 
-For each moment, pick the exact timestampSeconds when the slide, diagram, or whiteboard writing is completely finished and unobstructed so a screenshot at that second captures the clearest visual.
+const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker analyzing a YouTube lecture video.
+Watch the ENTIRE lecture carefully from start to finish and identify EVERY distinct topic taught by the teacher/professor, including every whiteboard/chalkboard page, slide, diagram, and solved example/problem.
+
+CRITICAL SCREENSHOT TIMING RULE (Teacher's Completed Notes):
+- In a lecture, the teacher writes notes on the board/tablet or builds up a slide while explaining a topic. At the start of a topic the board is empty or incomplete.
+- A topic's true "notes" only exist when the teacher has FINISHED teaching and writing that topic, right BEFORE they move to the next topic, erase/clear the board, or switch to the next slide.
+- For EVERY topic taught, report "topicEndSeconds" as the exact timestamp (in seconds, decimal allowed e.g. 125.0 or 125.5) when the teacher finishes that topic and is about to transition to the next topic / erase the board / change slides (or for the last topic, right before the video ends/outro).
+- Our capture engine will automatically take the screenshot 0.5 seconds BEFORE "topicEndSeconds" (at topicEndSeconds - 0.5s) so it captures the teacher's complete, unobstructed notes for EVERY topic taught.
 
 Return ONLY valid JSON matching this exact shape:
 {
@@ -33,13 +39,13 @@ Return ONLY valid JSON matching this exact shape:
   "summary": "2-4 sentence executive summary of the full lecture",
   "sections": [
     {
-      "timestampSeconds": 125,
-      "timestampLabel": "02:05",
-      "topic": "Short section title",
-      "notesMarkdown": "Structured Markdown notes. Render equations using LaTeX ($...$ inline, $$...$$ block) and code using fenced code blocks.",
+      "topicStartSeconds": 12.0,
+      "topicEndSeconds": 125.0,
+      "topic": "Short descriptive name of the topic taught",
+      "notesMarkdown": "Structured Markdown notes covering everything taught in this topic. Render equations using LaTeX ($...$ inline, $$...$$ block) and code using fenced code blocks.",
       "questions": [
         {
-          "question": "Problem or question posed/solved by the instructor (omit array items if none in this section)",
+          "question": "Problem or question posed/solved by the instructor during this topic (omit array items if none)",
           "solution": "Clear step-by-step solution with LaTeX math where applicable"
         }
       ]
@@ -48,8 +54,11 @@ Return ONLY valid JSON matching this exact shape:
 }
 
 Rules:
-- Order sections chronologically by timestampSeconds (integer >= 0).
-- Never invent timestamps beyond the video's content.
+- Include EVERY single topic taught in the entire lecture—do not skip any topic, subtopic, or solved example.
+- If the teacher erases/clears the board or switches slides mid-topic to continue on a fresh board/slide, emit a separate section for each full board/slide right before it is erased or switched so every written note is captured.
+- Order sections chronologically by topicEndSeconds (number >= 0).
+- Set topicEndSeconds to the exact moment the notes for that topic are completely written and visible, immediately before erasing, switching slides, or moving to the next topic (never at the empty start of a topic, and never after the board has already been cleared/switched).
+- Never invent timestamps beyond the video's duration.
 - Ensure every solved example or walkthrough appears in that section's questions array.`;
 
 interface GeminiPart {
@@ -144,6 +153,34 @@ function normalizeQuestions(raw: unknown): QuestionItem[] {
     .filter((item) => item.question.length > 0 || item.solution.length > 0);
 }
 
+function resolveSectionCaptureTimestamp(sec: Record<string, unknown>): {
+  timestampSeconds: number;
+  derivedFromTopicEnd: boolean;
+} {
+  const hasTopicEnd =
+    sec.topicEndSeconds !== undefined &&
+    sec.topicEndSeconds !== null &&
+    String(sec.topicEndSeconds).trim() !== "";
+
+  if (hasTopicEnd) {
+    const rawEnd = Number(sec.topicEndSeconds);
+    if (Number.isFinite(rawEnd) && rawEnd >= 0) {
+      const timestampSeconds = Math.max(
+        0,
+        Number((rawEnd - PRE_TRANSITION_OFFSET_SECONDS).toFixed(2))
+      );
+      return { timestampSeconds, derivedFromTopicEnd: true };
+    }
+  }
+
+  const rawSeconds = Number(sec.timestampSeconds ?? 0);
+  const timestampSeconds =
+    Number.isFinite(rawSeconds) && rawSeconds >= 0
+      ? Number(rawSeconds.toFixed(2))
+      : 0;
+  return { timestampSeconds, derivedFromTopicEnd: false };
+}
+
 /**
  * Validates and normalizes Gemini's raw JSON text into Qwerty's lecture payload.
  */
@@ -176,16 +213,17 @@ export function parseGeminiLectureResponse(
   const sections: LectureSection[] = record.sections
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
     .map((sec, idx) => {
-      const rawSeconds = Number(sec.timestampSeconds ?? 0);
-      const timestampSeconds = Number.isFinite(rawSeconds) && rawSeconds >= 0
-        ? Math.floor(rawSeconds)
-        : 0;
-      const providedLabel = typeof sec.timestampLabel === "string" ? sec.timestampLabel.trim() : "";
+      const { timestampSeconds, derivedFromTopicEnd } =
+        resolveSectionCaptureTimestamp(sec);
+      const providedLabel =
+        typeof sec.timestampLabel === "string" ? sec.timestampLabel.trim() : "";
 
       return {
         id: typeof sec.id === "string" && sec.id.trim() ? sec.id.trim() : createSectionId(idx),
         timestampSeconds,
-        timestampLabel: providedLabel || formatTimestamp(timestampSeconds),
+        timestampLabel: derivedFromTopicEnd
+          ? formatTimestamp(timestampSeconds)
+          : providedLabel || formatTimestamp(timestampSeconds),
         topic: String(sec.topic ?? `Section ${idx + 1}`).trim() || `Section ${idx + 1}`,
         notesMarkdown: String(sec.notesMarkdown ?? "").trim(),
         questions: normalizeQuestions(sec.questions)

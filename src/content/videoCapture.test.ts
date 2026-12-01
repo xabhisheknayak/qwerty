@@ -225,4 +225,82 @@ describe("videoCapture utilities", () => {
     expect(mockVideo.currentTime).toBe(120);
     expect(mockVideo.play).not.toHaveBeenCalled();
   });
+
+  it("captures fractional pre-transition timestamps (0.5s before topic end) for every topic", async () => {
+    vi.useFakeTimers();
+
+    const seekTargets: number[] = [];
+    let currentTime = 0;
+    const listeners = new Map<string, Array<() => void>>();
+
+    const mockVideo = {
+      get currentTime() {
+        return currentTime;
+      },
+      set currentTime(val: number) {
+        currentTime = val;
+        seekTargets.push(val);
+        setTimeout(() => {
+          const handlers = listeners.get("seeked") ?? [];
+          listeners.delete("seeked");
+          handlers.forEach((fn) => fn());
+        }, 20);
+      },
+      duration: 300,
+      readyState: 4,
+      muted: false,
+      paused: true,
+      videoWidth: 1280,
+      videoHeight: 720,
+      pause: vi.fn(),
+      play: vi.fn(async () => {}),
+      addEventListener: vi.fn((event: string, cb: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      removeEventListener: vi.fn()
+    };
+
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({ drawImage: vi.fn() })),
+      toDataURL: vi.fn(() => "data:image/jpeg;base64,TOPICSHOT")
+    };
+
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => mockVideo),
+      createElement: vi.fn(() => mockCanvas)
+    });
+
+    const sections: LectureSection[] = [
+      {
+        id: "t1",
+        timestampSeconds: 119.5,
+        timestampLabel: "01:59",
+        topic: "Topic 1",
+        notesMarkdown: "Notes 1",
+        questions: []
+      },
+      {
+        id: "t2",
+        timestampSeconds: 300,
+        timestampLabel: "05:00",
+        topic: "Topic 2 (at video end)",
+        notesMarkdown: "Notes 2",
+        questions: []
+      }
+    ];
+
+    const promise = captureAllSections(sections, vi.fn());
+    await vi.runAllTimersAsync();
+    const captured = await promise;
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]?.screenshotDataUrl).toBe("data:image/jpeg;base64,TOPICSHOT");
+    expect(captured[1]?.screenshotDataUrl).toBe("data:image/jpeg;base64,TOPICSHOT");
+    // First two seeks are Topic 1 (119.5) and Topic 2 (clamped to duration - 0.5 = 299.5), then restore (0)
+    expect(seekTargets).toEqual([119.5, 299.5, 0]);
+  });
 });

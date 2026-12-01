@@ -164,7 +164,14 @@ export async function captureAllSections(
         Math.round((i / sections.length) * 100)
       );
 
-      await waitForSeekAndReady(video, section.timestampSeconds);
+      const safeTarget =
+        Number.isFinite(video.duration) &&
+        video.duration > 0.5 &&
+        section.timestampSeconds >= video.duration - 0.5
+          ? Math.max(0, Number((video.duration - 0.5).toFixed(2)))
+          : section.timestampSeconds;
+
+      await waitForSeekAndReady(video, safeTarget);
 
       if (hasNavigatedAway()) {
         break;
@@ -175,7 +182,18 @@ export async function captureAllSections(
         const frame = await captureCurrentFrame();
         screenshotDataUrl = frame.dataUrl;
       } catch {
-        // Keep section text even if a transient frame was not decoded yet.
+        // Retry once after a short decode buffer if a frame wasn't ready yet.
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          await sleep(200);
+          if (!hasNavigatedAway()) {
+            try {
+              const retryFrame = await captureCurrentFrame();
+              screenshotDataUrl = retryFrame.dataUrl;
+            } catch {
+              // Keep section text even if a transient frame was not decoded yet.
+            }
+          }
+        }
       }
 
       updated.push({
