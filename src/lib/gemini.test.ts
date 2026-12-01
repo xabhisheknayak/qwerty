@@ -520,6 +520,38 @@ Next line in markdown",
     expect(result.sections).toHaveLength(1);
   });
 
+  it("retries and falls back to another model when fetch rejects with Failed to fetch", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: SAMPLE_LECTURE_JSON }] } }]
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeLectureVideo(
+      "https://www.youtube.com/watch?v=abc",
+      "valid-key",
+      "gemini-4-hydrogen",
+      {
+        fallbackModels: ["gemini-3.8-flash"],
+        maxRetriesPerModel: 1,
+        retryDelayMs: () => 0,
+        discoverModelsOnFailure: false
+      }
+    );
+
+    expect(result.videoTitle).toBe("Linear Algebra");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("gemini-3.8-flash:generateContent");
+  });
+
   it("retries with minimal generationConfig when a model rejects optional config fields", async () => {
     const fetchMock = vi
       .fn()

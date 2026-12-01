@@ -27,8 +27,8 @@ const PRE_TRANSITION_OFFSET_SECONDS = 0.5;
 const LONG_VIDEO_CHUNK_THRESHOLD_SECONDS = 1800;
 const DEFAULT_CHUNK_SECONDS = 1200;
 const MAX_CHUNKS = 4;
-const CHUNK_CONCURRENCY = 3;
-const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
+const CHUNK_CONCURRENCY = 2;
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_DISCOVERED_FALLBACK_MODELS = 2;
 
 const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker and textbook author analyzing a YouTube lecture video.
@@ -1268,10 +1268,23 @@ async function requestGenerateContent(
   const onParentAbort = () => controller.abort();
   signal?.addEventListener("abort", onParentAbort, { once: true });
 
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return {
+      kind: "error",
+      status: 0,
+      apiMessage: "Offline",
+      mappedError:
+        "You appear to be offline. Reconnect to the internet and try again.",
+      retryable: false,
+      fallbackEligible: false
+    };
+  }
+
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: "POST",
+      cache: "no-store",
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json"
@@ -1298,9 +1311,9 @@ async function requestGenerateContent(
       kind: "error",
       status: timedOut ? 504 : 0,
       apiMessage: msg,
-      mappedError: `Network request to Gemini failed: ${msg}`,
+      mappedError: `Network request to Gemini failed: ${msg}. Ensure generativelanguage.googleapis.com is reachable (no VPN/firewall/adblock blocking it) and try again.`,
       retryable: true,
-      fallbackEligible: timedOut
+      fallbackEligible: true
     };
   } finally {
     clearTimeout(timeoutId);
@@ -1701,9 +1714,22 @@ export async function analyzeLectureVideo(
     };
 
     const workerCount = Math.min(CHUNK_CONCURRENCY, chunks.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    let chunkFallbackToSinglePass = false;
+    try {
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    } catch (err) {
+      if (
+        !signal?.aborted &&
+        err instanceof Error &&
+        /Network request to Gemini failed|timed out/i.test(err.message)
+      ) {
+        chunkFallbackToSinglePass = true;
+      } else {
+        throw err;
+      }
+    }
 
-    if (!videoMetadataRejected) {
+    if (!videoMetadataRejected && !chunkFallbackToSinglePass) {
       const mergedSections: LectureSection[] = [];
       const summaries: string[] = [];
       let resolvedTitle = "Untitled Lecture";
