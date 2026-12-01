@@ -43,7 +43,13 @@ function asciiEscapeJsBundles(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command, mode }) => ({
+  define:
+    command === "build"
+      ? {
+          "process.env.NODE_ENV": JSON.stringify(mode === "development" ? "development" : "production")
+        }
+      : undefined,
   plugins: [
     react(),
     crx({
@@ -61,4 +67,4 @@ export default defineConfig({
       }
     }
   }
-});
+}));
