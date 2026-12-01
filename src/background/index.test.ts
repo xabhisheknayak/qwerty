@@ -20,7 +20,7 @@ describe("background service worker", () => {
   ]);
   const mockStorageGet = vi.fn(async () => ({
     apiKey: "test-key",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     sidebarOpen: true
   }));
 
@@ -141,7 +141,7 @@ describe("background service worker", () => {
   it("returns structured error envelope when ANALYZE_VIDEO has missing API key", async () => {
     mockStorageGet.mockResolvedValueOnce({
       apiKey: "",
-      model: "gemini-2.5-flash",
+      model: "gemini-3.8-flash",
       sidebarOpen: true
     });
 

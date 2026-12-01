@@ -408,12 +408,13 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
         <button
           type="button"
           onClick={() => updateSidebarOpen(true)}
-          className="inline-flex items-center gap-2 rounded-full border border-indigo-400/40 bg-slate-950/95 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur transition hover:scale-105 hover:border-indigo-400"
+          title="Open Qwerty Notes"
+          aria-label="Open Qwerty Notes"
+          className="relative flex h-12 w-12 items-center justify-center rounded-full border-2 border-qwerty-borderStrong bg-qwerty-accent text-qwerty-text shadow-xl transition hover:scale-105 hover:bg-qwerty-accentHover"
         >
-          <BookOpen className="h-4 w-4 text-indigo-400" />
-          <span>Qwerty</span>
+          <BookOpen className="h-5 w-5" />
           {lecture && lecture.sections.length > 0 && (
-            <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px]">
+            <span className="absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full border-2 border-qwerty-bg bg-qwerty-gold px-1 text-[10px] font-bold text-qwerty-recessed">
               {lecture.sections.length}
             </span>
           )}
@@ -423,18 +424,18 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
   }
 
   return (
-    <aside className="fixed bottom-3 right-3 top-3 flex w-[400px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/95 text-slate-100 shadow-2xl backdrop-blur-md">
-      <header className="border-b border-slate-800 bg-slate-900/90 px-3.5 py-3">
+    <aside className="fixed bottom-3 right-3 top-3 flex w-[400px] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-qwerty-border bg-qwerty-bg text-qwerty-text shadow-2xl">
+      <header className="border-b border-qwerty-border bg-qwerty-surface px-3.5 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-xs font-bold text-white">
+            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-qwerty-accent text-xs font-bold text-qwerty-text">
               Q
             </div>
             <div>
-              <h1 className="text-sm font-bold leading-tight text-white">
+              <h1 className="text-sm font-bold leading-tight text-qwerty-text">
                 Qwerty Notes
               </h1>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-qwerty-muted">
                 {statusNote ?? (lecture ? `${lecture.sections.length} sections` : "Ready")}
               </p>
             </div>
@@ -446,9 +447,9 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
               onClick={() => void handleExportPdf()}
               disabled={!lecture || lecture.sections.length === 0}
               title="Export PDF / Markdown"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center gap-1 rounded-lg border border-qwerty-borderStrong bg-qwerty-recessed px-2.5 py-1.5 text-[11px] font-medium text-qwerty-text transition hover:bg-qwerty-border disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <FileDown className="h-3.5 w-3.5" />
+              <FileDown className="h-3.5 w-3.5 text-qwerty-gold" />
               Export PDF
             </button>
             <button
@@ -456,7 +457,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
               onClick={() => updateSidebarOpen(false)}
               title="Minimize sidebar"
               aria-label="Minimize sidebar"
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+              className="rounded-lg p-1.5 text-qwerty-muted transition hover:bg-qwerty-border hover:text-qwerty-text"
             >
               <Minimize2 className="h-4 w-4" />
             </button>
@@ -468,7 +469,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
             type="button"
             onClick={() => void handleAutoGenerate()}
             disabled={isGenerating}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-qwerty-accent px-3 py-2 text-xs font-semibold text-qwerty-text transition hover:bg-qwerty-accentHover disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isGenerating ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -483,22 +484,22 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
             onClick={() => void handleManualSnap()}
             disabled={isGenerating}
             title="Capture screenshot at current timestamp (Alt+S)"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-qwerty-borderStrong bg-qwerty-recessed px-2.5 py-2 text-xs font-medium text-qwerty-text transition hover:bg-qwerty-border disabled:opacity-50"
           >
-            <Camera className="h-3.5 w-3.5 text-emerald-400" />
+            <Camera className="h-3.5 w-3.5 text-qwerty-sage" />
             Snap (Alt+S)
           </button>
         </div>
 
         {progress && (
           <div className="mt-2.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-indigo-300">
+            <div className="flex items-center justify-between text-[11px] text-qwerty-gold">
               <span className="truncate">{progress.msg}</span>
               <span>{progress.pct}%</span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-qwerty-recessed">
               <div
-                className="h-full bg-indigo-500 transition-all duration-200"
+                className="h-full bg-qwerty-accent transition-all duration-200"
                 style={{ width: `${Math.min(100, Math.max(0, progress.pct))}%` }}
               />
             </div>
@@ -508,14 +509,14 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
 
       <div className="qwerty-scroll flex-1 space-y-3 overflow-y-auto p-3">
         {missingApiKey && (
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+          <div className="rounded-xl border border-qwerty-goldBorder bg-qwerty-warnSurface p-3 text-xs text-qwerty-text">
             <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-qwerty-gold" />
               <div className="min-w-0 flex-1">
-                <p className="font-semibold text-amber-100">
+                <p className="font-semibold text-qwerty-gold">
                   Gemini API key required
                 </p>
-                <p className="mt-1 leading-relaxed text-amber-200/90">
+                <p className="mt-1 leading-relaxed text-qwerty-muted">
                   Click the <strong>Qwerty</strong> icon in your Chrome toolbar,
                   paste your Google AI Studio Gemini API key, save settings, and
                   click Auto-Generate again.
@@ -525,7 +526,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
                 type="button"
                 onClick={() => setMissingApiKey(false)}
                 aria-label="Dismiss API key prompt"
-                className="shrink-0 rounded p-0.5 text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-100"
+                className="shrink-0 rounded p-0.5 text-qwerty-gold hover:bg-qwerty-goldSurface hover:text-qwerty-text"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -534,13 +535,13 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
         )}
 
         {errorMsg && (
-          <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+          <div className="flex items-start justify-between gap-2 rounded-xl border border-qwerty-dangerBorder bg-qwerty-dangerSurface p-3 text-xs text-qwerty-danger">
             <span className="min-w-0 flex-1">{errorMsg}</span>
             <button
               type="button"
               onClick={() => setErrorMsg(null)}
               aria-label="Dismiss error"
-              className="shrink-0 rounded p-0.5 text-rose-300/80 hover:bg-rose-500/20 hover:text-rose-100"
+              className="shrink-0 rounded p-0.5 text-qwerty-danger hover:bg-qwerty-dangerBorder hover:text-qwerty-text"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -548,15 +549,15 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
         )}
 
         {isLoading && (
-          <div className="flex items-center justify-center py-8 text-xs text-slate-400">
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          <div className="flex items-center justify-center py-8 text-xs text-qwerty-muted">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin text-qwerty-accent" />
             Loading saved lecture notes...
           </div>
         )}
 
         {!isLoading && lecture && (
           <>
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+            <div className="rounded-xl border border-qwerty-border bg-qwerty-surface p-3">
               <input
                 type="text"
                 value={lecture.videoTitle}
@@ -570,7 +571,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
                   scheduleAutosave(next);
                 }}
                 aria-label="Lecture title"
-                className="w-full rounded bg-transparent text-sm font-bold text-white focus:bg-slate-800 focus:px-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="w-full rounded bg-transparent text-sm font-bold text-qwerty-text focus:bg-qwerty-recessed focus:px-1.5 focus:outline-none focus:ring-1 focus:ring-qwerty-accent"
               />
               <textarea
                 value={lecture.summary}
@@ -586,7 +587,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
                 rows={2}
                 placeholder="Add a lecture summary..."
                 aria-label="Lecture summary"
-                className="mt-1.5 w-full resize-none rounded bg-transparent text-xs leading-relaxed text-slate-300 placeholder-slate-500 focus:bg-slate-800 focus:p-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="mt-1.5 w-full resize-none rounded bg-transparent text-xs leading-relaxed text-qwerty-muted placeholder-qwerty-subtle focus:bg-qwerty-recessed focus:p-1.5 focus:outline-none focus:ring-1 focus:ring-qwerty-accent"
               />
             </div>
 
@@ -603,8 +604,8 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
         )}
 
         {!isLoading && !lecture && !isGenerating && (
-          <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
-            <p className="font-medium text-slate-200">
+          <div className="rounded-xl border border-dashed border-qwerty-borderStrong bg-qwerty-surface p-6 text-center text-xs text-qwerty-muted">
+            <p className="font-medium text-qwerty-text">
               No notes captured for this lecture yet
             </p>
             <p className="mt-1.5 leading-relaxed">

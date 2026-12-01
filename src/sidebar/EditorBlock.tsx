@@ -166,7 +166,7 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
     editorProps: {
       attributes: {
         class:
-          "qwerty-prose text-xs text-slate-100 bg-slate-900/90 border border-slate-700 rounded-md p-2.5 focus:border-indigo-400"
+          "qwerty-prose text-xs text-qwerty-text bg-qwerty-recessed border border-qwerty-borderStrong rounded-md p-2.5 focus:border-qwerty-accent"
       }
     },
     onUpdate: ({ editor: instance }) => {
@@ -185,14 +185,14 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="inline-flex rounded-md bg-slate-800/80 p-0.5 text-[11px]">
+        <div className="inline-flex rounded-md border border-qwerty-border bg-qwerty-recessed p-0.5 text-[11px]">
           <button
             type="button"
             onClick={() => setMode("preview")}
             className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
               mode === "preview"
-                ? "bg-indigo-600 text-white"
-                : "text-slate-300 hover:text-white"
+                ? "bg-qwerty-accent text-qwerty-text"
+                : "text-qwerty-muted hover:text-qwerty-text"
             }`}
           >
             <Eye className="h-3 w-3" />
@@ -203,8 +203,8 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
             onClick={() => setMode("rich")}
             className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
               mode === "rich"
-                ? "bg-indigo-600 text-white"
-                : "text-slate-300 hover:text-white"
+                ? "bg-qwerty-accent text-qwerty-text"
+                : "text-qwerty-muted hover:text-qwerty-text"
             }`}
           >
             <Pencil className="h-3 w-3" />
@@ -215,8 +215,8 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
             onClick={() => setMode("markdown")}
             className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
               mode === "markdown"
-                ? "bg-indigo-600 text-white"
-                : "text-slate-300 hover:text-white"
+                ? "bg-qwerty-accent text-qwerty-text"
+                : "text-qwerty-muted hover:text-qwerty-text"
             }`}
           >
             <Code2 className="h-3 w-3" />
@@ -230,8 +230,8 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
               type="button"
               title="Bold"
               onClick={() => editor.chain().focus().toggleBold().run()}
-              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
-                editor.isActive("bold") ? "bg-slate-700 text-white" : ""
+              className={`rounded p-1 text-qwerty-muted hover:bg-qwerty-border ${
+                editor.isActive("bold") ? "bg-qwerty-border text-qwerty-text" : ""
               }`}
             >
               <Bold className="h-3 w-3" />
@@ -240,8 +240,8 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
               type="button"
               title="Italic"
               onClick={() => editor.chain().focus().toggleItalic().run()}
-              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
-                editor.isActive("italic") ? "bg-slate-700 text-white" : ""
+              className={`rounded p-1 text-qwerty-muted hover:bg-qwerty-border ${
+                editor.isActive("italic") ? "bg-qwerty-border text-qwerty-text" : ""
               }`}
             >
               <Italic className="h-3 w-3" />
@@ -250,8 +250,8 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
               type="button"
               title="Bullet List"
               onClick={() => editor.chain().focus().toggleBulletList().run()}
-              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
-                editor.isActive("bulletList") ? "bg-slate-700 text-white" : ""
+              className={`rounded p-1 text-qwerty-muted hover:bg-qwerty-border ${
+                editor.isActive("bulletList") ? "bg-qwerty-border text-qwerty-text" : ""
               }`}
             >
               <List className="h-3 w-3" />
@@ -260,8 +260,8 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
               type="button"
               title="Code Block"
               onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-              className={`rounded p-1 text-slate-300 hover:bg-slate-700 ${
-                editor.isActive("codeBlock") ? "bg-slate-700 text-white" : ""
+              className={`rounded p-1 text-qwerty-muted hover:bg-qwerty-border ${
+                editor.isActive("codeBlock") ? "bg-qwerty-border text-qwerty-text" : ""
               }`}
             >
               <Code2 className="h-3 w-3" />
@@ -274,11 +274,11 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
         <div
           onDoubleClick={() => setMode("rich")}
           title="Double-click to edit"
-          className="qwerty-prose cursor-text rounded-md border border-slate-800 bg-slate-900/60 p-2.5 text-xs text-slate-200"
+          className="qwerty-prose cursor-text rounded-md border border-qwerty-border bg-qwerty-recessed p-2.5 text-xs text-qwerty-text"
           dangerouslySetInnerHTML={{
             __html:
               renderedHtml ||
-              '<p class="text-slate-500 italic">No notes yet. Click Rich or Markdown to write.</p>'
+              '<p class="text-qwerty-subtle italic">No notes yet. Click Rich or Markdown to write.</p>'
           }}
         />
       )}
@@ -291,7 +291,7 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
           onChange={(e) => onChange(e.target.value)}
           rows={5}
           placeholder="Write Markdown notes and LaTeX ($...$ or $$...$$)..."
-          className="w-full rounded-md border border-slate-700 bg-slate-900/90 p-2.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-400 focus:outline-none"
+          className="w-full rounded-md border border-qwerty-borderStrong bg-qwerty-recessed p-2.5 font-mono text-xs text-qwerty-text placeholder-qwerty-subtle focus:border-qwerty-accent focus:outline-none"
         />
       )}
     </div>

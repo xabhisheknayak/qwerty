@@ -91,7 +91,7 @@ function NotesApp() {
 
   if (loading) {
     return (
-      <main className="mx-auto max-w-4xl p-8 text-sm text-slate-600">
+      <main className="mx-auto max-w-4xl p-8 text-sm text-qwerty-paperMuted">
         Loading lecture study guide...
       </main>
     );
@@ -100,8 +100,8 @@ function NotesApp() {
   if (loadError) {
     return (
       <main className="mx-auto max-w-2xl p-10 text-center">
-        <h1 className="text-xl font-bold text-slate-900">Unable to Load Notes</h1>
-        <p className="mt-2 text-sm text-rose-600">{loadError}</p>
+        <h1 className="text-xl font-bold text-qwerty-paperInk">Unable to Load Notes</h1>
+        <p className="mt-2 text-sm text-qwerty-accentDeep">{loadError}</p>
       </main>
     );
   }
@@ -109,8 +109,8 @@ function NotesApp() {
   if (!videoId || !lecture) {
     return (
       <main className="mx-auto max-w-2xl p-10 text-center">
-        <h1 className="text-xl font-bold text-slate-900">Lecture Not Found</h1>
-        <p className="mt-2 text-sm text-slate-600">
+        <h1 className="text-xl font-bold text-qwerty-paperInk">Lecture Not Found</h1>
+        <p className="mt-2 text-sm text-qwerty-paperMuted">
           {videoId
             ? `No saved Qwerty notebook was found for video ID "${videoId}".`
             : "Missing videoId query parameter."}
@@ -122,18 +122,18 @@ function NotesApp() {
   const safeVideoUrl = toSafeHttpUrl(lecture.videoUrl);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="no-print sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div className="qwerty-light min-h-screen bg-qwerty-paperBg text-qwerty-paperInk">
+      <header className="no-print sticky top-0 z-20 border-b border-qwerty-paperBorder bg-qwerty-paperCard">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-4 px-6 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-qwerty-accent text-sm font-bold text-qwerty-text">
               Q
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-slate-900">
+              <p className="truncate text-sm font-semibold text-qwerty-paperInk">
                 {lecture.videoTitle}
               </p>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-qwerty-paperMuted">
                 {lecture.sections.length} sections
               </p>
             </div>
@@ -143,7 +143,7 @@ function NotesApp() {
             <button
               type="button"
               onClick={handleDownloadMarkdown}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-qwerty-paperBorder bg-qwerty-paperSoft px-3 py-1.5 text-xs font-semibold text-qwerty-paperInk transition hover:bg-qwerty-paperBorder"
             >
               <Download className="h-3.5 w-3.5" />
               Download Markdown (.md)
@@ -151,7 +151,7 @@ function NotesApp() {
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-qwerty-accent px-3.5 py-1.5 text-xs font-semibold text-qwerty-text transition hover:bg-qwerty-accentHover"
             >
               <Printer className="h-3.5 w-3.5" />
               Save as PDF
@@ -161,12 +161,12 @@ function NotesApp() {
       </header>
 
       <main className="mx-auto max-w-4xl px-6 py-8">
-        <section className="qwerty-print-section mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
+        <section className="qwerty-print-section mb-8 rounded-2xl border border-qwerty-paperBorder bg-qwerty-paperCard p-6 shadow-sm">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-qwerty-accentDeep">
             <BookOpen className="h-4 w-4" />
             Qwerty Study Guide
           </div>
-          <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-qwerty-paperInk">
             {lecture.videoTitle}
           </h1>
           {safeVideoUrl && (
@@ -174,7 +174,7 @@ function NotesApp() {
               href={safeVideoUrl}
               target="_blank"
               rel="noreferrer"
-              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-qwerty-accentDeep hover:underline"
             >
               {safeVideoUrl}
               <ExternalLink className="h-3 w-3" />
@@ -182,7 +182,7 @@ function NotesApp() {
           )}
 
           {lecture.summary && (
-            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-700">
+            <div className="mt-4 rounded-xl border border-qwerty-paperBorder bg-qwerty-paperSoft p-4 text-sm leading-relaxed text-qwerty-paperInk">
               {lecture.summary}
             </div>
           )}
@@ -192,19 +192,19 @@ function NotesApp() {
           {lecture.sections.map((section) => (
             <section
               key={section.id}
-              className="qwerty-print-section rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+              className="qwerty-print-section rounded-2xl border border-qwerty-paperBorder bg-qwerty-paperCard p-6 shadow-sm"
             >
-              <div className="mb-4 flex flex-wrap items-center gap-2.5 border-b border-slate-100 pb-3">
-                <span className="rounded-md bg-indigo-50 px-2.5 py-1 font-mono text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+              <div className="mb-4 flex flex-wrap items-center gap-2.5 border-b border-qwerty-paperBorder pb-3">
+                <span className="rounded-md bg-qwerty-goldSurface px-2.5 py-1 font-mono text-xs font-semibold text-qwerty-gold">
                   [{section.timestampLabel}]
                 </span>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-lg font-bold text-qwerty-paperInk">
                   {section.topic}
                 </h2>
               </div>
 
               {section.screenshotDataUrl && (
-                <div className="mb-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
+                <div className="mb-4 overflow-hidden rounded-xl border border-qwerty-paperBorder bg-qwerty-recessed">
                   <img
                     src={section.screenshotDataUrl}
                     alt={`${section.topic} (${section.timestampLabel})`}
@@ -215,7 +215,7 @@ function NotesApp() {
 
               {section.notesMarkdown && (
                 <div
-                  className="qwerty-prose text-sm text-slate-800"
+                  className="qwerty-prose text-sm text-qwerty-paperInk"
                   dangerouslySetInnerHTML={{
                     __html: renderMarkdownWithKatex(section.notesMarkdown)
                   }}
@@ -223,18 +223,18 @@ function NotesApp() {
               )}
 
               {section.questions.length > 0 && (
-                <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-                  <h3 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-amber-800">
+                <div className="mt-5 rounded-xl border border-qwerty-paperQaBorder bg-qwerty-paperQaBg p-4">
+                  <h3 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-qwerty-paperGoldInk">
                     Questions &amp; Solutions
                   </h3>
                   <div className="space-y-3">
                     {section.questions.map((item, idx) => (
                       <div
                         key={`${section.id}-print-q-${idx}`}
-                        className="rounded-lg border border-amber-200/80 bg-white p-3 text-sm"
+                        className="rounded-lg border border-qwerty-paperQaBorder bg-qwerty-paperCard p-3 text-sm"
                       >
-                        <div className="font-semibold text-slate-900">
-                          <span className="mr-1.5 text-amber-700">Q{idx + 1}:</span>
+                        <div className="font-semibold text-qwerty-paperInk">
+                          <span className="mr-1.5 text-qwerty-paperGoldInk">Q{idx + 1}:</span>
                           <span
                             className="qwerty-prose inline"
                             dangerouslySetInnerHTML={{
@@ -242,8 +242,8 @@ function NotesApp() {
                             }}
                           />
                         </div>
-                        <div className="mt-2 border-t border-slate-100 pt-2 text-slate-700">
-                          <span className="mr-1.5 font-semibold text-emerald-700">
+                        <div className="mt-2 border-t border-qwerty-paperBorder pt-2 text-qwerty-paperInk">
+                          <span className="mr-1.5 font-semibold text-qwerty-paperSageInk">
                             Solution:
                           </span>
                           <div

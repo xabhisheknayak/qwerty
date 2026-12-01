@@ -8,7 +8,7 @@
 }
 
 .qwerty-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.45);
+  background-color: #453e37;
   border-radius: 9999px;
 }
 
@@ -46,10 +46,14 @@
 }
 
 .qwerty-prose blockquote {
-  border-left: 3px solid #6366f1;
+  border-left: 3px solid #d95d39;
   padding-left: 0.75rem;
   margin: 0.5rem 0;
-  opacity: 0.9;
+  color: #a89f91;
+}
+
+.qwerty-light .qwerty-prose blockquote {
+  color: #5c5346;
 }
 
 .qwerty-prose code {
@@ -57,7 +61,13 @@
   font-size: 0.85em;
   padding: 0.1rem 0.3rem;
   border-radius: 4px;
-  background-color: rgba(148, 163, 184, 0.2);
+  background-color: #2b241f;
+  color: #f4efe6;
+}
+
+.qwerty-light .qwerty-prose code {
+  background-color: #efe9dd;
+  color: #1c1917;
 }
 
 .qwerty-prose pre {
@@ -65,8 +75,8 @@
   padding: 0.75rem;
   border-radius: 8px;
   overflow-x: auto;
-  background-color: #0f172a;
-  color: #e2e8f0;
+  background-color: #100e0d;
+  color: #f4efe6;
 }
 
 .qwerty-prose pre code {
@@ -87,8 +97,8 @@
 }
 
 .ProseMirror pre {
-  background: #0f172a;
-  color: #e2e8f0;
+  background: #100e0d;
+  color: #f4efe6;
   border-radius: 6px;
   padding: 0.6rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -96,21 +106,21 @@
 
 .hljs-keyword,
 .hljs-selector-tag {
-  color: #93c5fd;
+  color: #f3a661;
 }
 
 .hljs-string,
 .hljs-attr {
-  color: #86efac;
+  color: #8fb996;
 }
 
 .hljs-number,
 .hljs-literal {
-  color: #fcd34d;
+  color: #e46d4a;
 }
 
 .hljs-comment {
-  color: #94a3b8;
+  color: #756c60;
   font-style: italic;
 }
 

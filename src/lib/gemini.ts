@@ -135,10 +135,10 @@ function mapGeminiHttpError(status: number, body: GeminiApiResponse | null): str
     return "Invalid or unauthorized Gemini API key. Check your key in the Qwerty toolbar popup.";
   }
   if (status === 429) {
-    return "Gemini API rate limit or quota exceeded. Wait a moment or switch to Gemini 2.5 Flash.";
+    return "Gemini API rate limit or quota exceeded. Wait a moment or switch to Gemini 3.8 Flash.";
   }
   if (status === 404 || /private|unavailable|not found|inaccessible/i.test(apiMessage)) {
-    return `Unable to access video or selected Gemini model${apiMessage ? `: ${apiMessage}` : ". Ensure the YouTube video is public."}`;
+    return `Unable to access video or selected Gemini model${apiMessage ? `: ${apiMessage}` : ". Ensure the YouTube video is public and your model ID in Qwerty Settings is valid (e.g. gemini-3.8-flash)."}`;
   }
   if (status === 400) {
     return `Gemini rejected the request${apiMessage ? `: ${apiMessage}` : ". Ensure this is a public YouTube lecture URL."}`;
@@ -164,7 +164,7 @@ export async function analyzeLectureVideo(
     throw new Error("No active YouTube lecture URL was provided.");
   }
 
-  const activeModel = model.trim() || DEFAULT_MODEL;
+  const activeModel = model.trim().replace(/^models\//i, "") || DEFAULT_MODEL;
   const endpoint =
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
 

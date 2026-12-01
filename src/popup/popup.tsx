@@ -19,6 +19,7 @@ import {
 } from "../types/qwerty";
 
 const CUSTOM_SENTINEL = "__custom__";
+const RETIRED_DEFAULT_MODELS = new Set(["gemini-2.5-flash", "gemini-2.5-pro"]);
 
 function isPresetModel(value: string): boolean {
   return QWERTY_MODEL_OPTIONS.some((opt) => opt.id === value);
@@ -29,6 +30,7 @@ function PopupApp() {
   const [showKey, setShowKey] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState<string>(DEFAULT_MODEL);
   const [customModel, setCustomModel] = useState("");
+  const [savedModel, setSavedModel] = useState<string>(DEFAULT_MODEL);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [tabFeedback, setTabFeedback] = useState<string | null>(null);
   const [lectures, setLectures] = useState<LectureRecord[]>([]);
@@ -40,12 +42,16 @@ function PopupApp() {
         model: DEFAULT_MODEL
       });
       const storedKey = typeof stored.apiKey === "string" ? stored.apiKey : "";
-      const storedModel =
+      const rawStoredModel =
         typeof stored.model === "string" && stored.model.trim()
           ? stored.model.trim()
           : DEFAULT_MODEL;
+      const storedModel = RETIRED_DEFAULT_MODELS.has(rawStoredModel)
+        ? DEFAULT_MODEL
+        : rawStoredModel;
 
       setApiKey(storedKey);
+      setSavedModel(storedModel);
       if (isPresetModel(storedModel)) {
         setSelectedPreset(storedModel);
         setCustomModel("");
@@ -67,7 +73,7 @@ function PopupApp() {
 
   const effectiveModel =
     selectedPreset === CUSTOM_SENTINEL
-      ? customModel.trim() || DEFAULT_MODEL
+      ? customModel.trim().replace(/^models\//i, "") || DEFAULT_MODEL
       : selectedPreset;
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -77,6 +83,7 @@ function PopupApp() {
         apiKey: apiKey.trim(),
         model: effectiveModel
       });
+      setSavedModel(effectiveModel);
       setSaveFeedback("Settings saved");
       setTimeout(() => setSaveFeedback(null), 2000);
     } catch {
@@ -121,15 +128,15 @@ function PopupApp() {
   };
 
   return (
-    <main className="w-[320px] bg-slate-950 p-3.5 text-slate-100">
-      <header className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2.5">
+    <main className="w-[320px] bg-qwerty-bg p-3.5 text-qwerty-text">
+      <header className="mb-3 flex items-center justify-between border-b border-qwerty-border pb-2.5">
         <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-xs font-bold text-white">
+          <div className="flex h-7 w-7 items-center justify-center rounded-full bg-qwerty-accent text-xs font-bold text-qwerty-text">
             Q
           </div>
           <div>
-            <h1 className="text-sm font-bold text-white">Qwerty Settings</h1>
-            <p className="text-[11px] text-slate-400">BYOK Gemini &amp; Notebook</p>
+            <h1 className="text-sm font-bold text-qwerty-text">Qwerty Settings</h1>
+            <p className="text-[11px] text-qwerty-muted">BYOK Gemini &amp; Notebook</p>
           </div>
         </div>
       </header>
@@ -138,25 +145,27 @@ function PopupApp() {
         <div>
           <label
             htmlFor="gemini-api-key"
-            className="mb-1 flex items-center gap-1 text-[11px] font-medium text-slate-300"
+            className="mb-1 flex items-center gap-1 text-[11px] font-medium text-qwerty-text"
           >
-            <KeyRound className="h-3 w-3 text-indigo-400" />
+            <KeyRound className="h-3 w-3 text-qwerty-accent" />
             Gemini API Key
           </label>
           <div className="relative flex items-center">
             <input
               id="gemini-api-key"
               type={showKey ? "text" : "password"}
+              autoComplete="off"
+              data-lpignore="true"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="AIza..."
-              className="w-full rounded-lg border border-slate-800 bg-slate-900 py-1.5 pl-2.5 pr-8 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+              placeholder="AIza... or AQ..."
+              className="w-full rounded-lg border border-qwerty-border bg-qwerty-recessed py-1.5 pl-2.5 pr-8 text-xs text-qwerty-text placeholder-qwerty-subtle focus:border-qwerty-accent focus:outline-none"
             />
             <button
               type="button"
               onClick={() => setShowKey((prev) => !prev)}
               aria-label={showKey ? "Hide API key" : "Show API key"}
-              className="absolute right-2 text-slate-400 hover:text-slate-200"
+              className="absolute right-2 text-qwerty-muted hover:text-qwerty-text"
             >
               {showKey ? (
                 <EyeOff className="h-3.5 w-3.5" />
@@ -170,7 +179,7 @@ function PopupApp() {
         <div>
           <label
             htmlFor="gemini-model"
-            className="mb-1 block text-[11px] font-medium text-slate-300"
+            className="mb-1 block text-[11px] font-medium text-qwerty-text"
           >
             Gemini Model
           </label>
@@ -178,7 +187,7 @@ function PopupApp() {
             id="gemini-model"
             value={selectedPreset}
             onChange={(e) => setSelectedPreset(e.target.value)}
-            className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+            className="w-full rounded-lg border border-qwerty-border bg-qwerty-recessed px-2.5 py-1.5 text-xs text-qwerty-text focus:border-qwerty-accent focus:outline-none"
           >
             {QWERTY_MODEL_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -189,20 +198,41 @@ function PopupApp() {
           </select>
 
           {selectedPreset === CUSTOM_SENTINEL && (
-            <input
-              type="text"
-              value={customModel}
-              onChange={(e) => setCustomModel(e.target.value)}
-              placeholder="e.g. gemini-2.5-flash"
-              aria-label="Custom Gemini model identifier"
-              className="mt-1.5 w-full rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
+            <div className="mt-1.5 space-y-1">
+              <input
+                type="text"
+                autoComplete="off"
+                data-lpignore="true"
+                value={customModel}
+                onChange={(e) => setCustomModel(e.target.value)}
+                placeholder="e.g. gemini-3.8-flash"
+                aria-label="Custom Gemini model identifier"
+                className="w-full rounded-lg border border-qwerty-border bg-qwerty-recessed px-2.5 py-1.5 text-xs text-qwerty-text placeholder-qwerty-subtle focus:border-qwerty-accent focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPreset(DEFAULT_MODEL);
+                  setCustomModel("");
+                }}
+                className="text-[10px] text-qwerty-gold hover:underline"
+              >
+                Reset to {DEFAULT_MODEL}
+              </button>
+            </div>
           )}
+
+          <p className="mt-1 text-[10px] text-qwerty-muted">
+            Active saved model: <span className="font-mono text-qwerty-gold">{savedModel}</span>
+            {savedModel !== effectiveModel && (
+              <span className="ml-1 text-qwerty-accentHover">(unsaved — click Save Settings)</span>
+            )}
+          </p>
         </div>
 
         <button
           type="submit"
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-qwerty-accent px-3 py-1.5 text-xs font-semibold text-qwerty-text transition hover:bg-qwerty-accentHover"
         >
           {saveFeedback ? (
             <>
@@ -215,29 +245,29 @@ function PopupApp() {
         </button>
       </form>
 
-      <div className="mt-3 border-t border-slate-800 pt-3">
+      <div className="mt-3 border-t border-qwerty-border pt-3">
         <button
           type="button"
           onClick={() => void handleToggleSidebar()}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-qwerty-borderStrong bg-qwerty-surface px-3 py-1.5 text-xs font-medium text-qwerty-text transition hover:bg-qwerty-border"
         >
-          <PanelRight className="h-3.5 w-3.5 text-indigo-400" />
+          <PanelRight className="h-3.5 w-3.5 text-qwerty-gold" />
           Toggle Sidebar on Current Video
         </button>
         {tabFeedback && (
-          <p className="mt-1.5 text-center text-[11px] text-slate-400">
+          <p className="mt-1.5 text-center text-[11px] text-qwerty-muted">
             {tabFeedback}
           </p>
         )}
       </div>
 
-      <section className="mt-3.5 border-t border-slate-800 pt-3">
-        <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+      <section className="mt-3.5 border-t border-qwerty-border pt-3">
+        <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-qwerty-muted">
           Saved Lectures ({lectures.length})
         </h2>
 
         {lectures.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-slate-800 p-3 text-center text-[11px] text-slate-500">
+          <p className="rounded-lg border border-dashed border-qwerty-borderStrong bg-qwerty-surface p-3 text-center text-[11px] text-qwerty-muted">
             No lectures saved yet. Open a YouTube lecture and click Auto-Generate or
             press Alt+S.
           </p>
@@ -246,13 +276,13 @@ function PopupApp() {
             {lectures.map((lecture) => (
               <div
                 key={lecture.videoId}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/80 p-2"
+                className="flex items-center justify-between gap-2 rounded-lg border border-qwerty-border bg-qwerty-surface p-2"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-medium text-slate-100">
+                  <p className="truncate text-xs font-medium text-qwerty-text">
                     {lecture.videoTitle}
                   </p>
-                  <p className="text-[10px] text-slate-400">
+                  <p className="text-[10px] text-qwerty-muted">
                     {lecture.sections.length} sections
                   </p>
                 </div>
@@ -262,7 +292,7 @@ function PopupApp() {
                     type="button"
                     onClick={() => void handleOpenPdf(lecture.videoId)}
                     title="Open PDF / Notes"
-                    className="inline-flex items-center gap-1 rounded bg-indigo-500/15 px-2 py-1 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/30"
+                    className="inline-flex items-center gap-1 rounded border border-qwerty-goldBorder bg-qwerty-goldSurface px-2 py-1 text-[10px] font-medium text-qwerty-gold hover:border-qwerty-gold hover:bg-qwerty-border"
                   >
                     <FileText className="h-3 w-3" />
                     Open PDF
@@ -272,7 +302,7 @@ function PopupApp() {
                     onClick={() => void handleDeleteLecture(lecture.videoId)}
                     title="Delete lecture"
                     aria-label={`Delete ${lecture.videoTitle}`}
-                    className="rounded p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                    className="rounded p-1 text-qwerty-muted hover:bg-qwerty-dangerSurface hover:text-qwerty-danger"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

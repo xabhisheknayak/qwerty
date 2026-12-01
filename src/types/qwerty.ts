@@ -35,18 +35,30 @@ export interface LectureRecord {
 
 export const QWERTY_MODEL_OPTIONS = [
   {
-    id: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash (Fast / Free Tier)"
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash (Recommended — Fast & Multimodal)"
   },
   {
-    id: "gemini-2.5-pro",
-    label: "Gemini 2.5 Pro (Deep Math & Long Lectures)"
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6 Flash (Balanced Speed)"
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite (Ultra Fast / Low Cost)"
+  },
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen (Deep Math & Long Lectures)"
+  },
+  {
+    id: "gemini-4-carbon",
+    label: "Gemini 4 Carbon (Frontier Reasoning)"
   }
 ] as const;
 
 export type PresetGeminiModel = (typeof QWERTY_MODEL_OPTIONS)[number]["id"];
 
-export const DEFAULT_MODEL: PresetGeminiModel = "gemini-2.5-flash";
+export const DEFAULT_MODEL: PresetGeminiModel = "gemini-3.8-flash";
 
 export interface QwertySettings {
   apiKey: string;
