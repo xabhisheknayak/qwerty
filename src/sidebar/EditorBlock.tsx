@@ -15,6 +15,58 @@ interface EditorBlockProps {
   onChange: (nextMarkdown: string) => void;
 }
 
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * Converts Markdown into TipTap HTML while shielding `$...$` and `$$...$$`
+ * LaTeX blocks so underscores/asterisks inside equations are not turned into
+ * italics before the user edits in Rich mode.
+ */
+function markdownToRichHtml(markdown: string): string {
+  if (!markdown) return "";
+
+  const codeSpans: Array<{ placeholder: string; raw: string }> = [];
+  const mathTokens: Array<{ placeholder: string; raw: string }> = [];
+
+  let working = markdown.replace(/```[\s\S]*?```|`[^`\n]+`/g, (match) => {
+    const placeholder = `QWERTYRICHCODE${codeSpans.length}END`;
+    codeSpans.push({ placeholder, raw: match });
+    return placeholder;
+  });
+
+  working = working.replace(/\$\$[\s\S]+?\$\$/g, (match) => {
+    const placeholder = `QWERTYRICHMATH${mathTokens.length}END`;
+    mathTokens.push({ placeholder, raw: match });
+    return placeholder;
+  });
+
+  working = working.replace(/(^|[^\\$])(\$[^\n$]+?\$)/g, (full, prefix: string, math: string) => {
+    if (!math.slice(1, -1).trim()) return full;
+    const placeholder = `QWERTYRICHMATH${mathTokens.length}END`;
+    mathTokens.push({ placeholder, raw: math });
+    return `${prefix}${placeholder}`;
+  });
+
+  for (const item of codeSpans) {
+    working = working.replace(item.placeholder, () => item.raw);
+  }
+
+  let html = plainMarked.parse(working, { async: false });
+
+  for (const token of mathTokens) {
+    const safeRaw = escapeHtmlText(token.raw).replace(/\n/g, "<br />");
+    html = html.replace(token.placeholder, () => safeRaw);
+  }
+
+  return html;
+}
+
 function htmlToMarkdown(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
 
@@ -78,6 +130,12 @@ function htmlToMarkdown(html: string): string {
         return inner;
       case "br":
         return "\n";
+      case "hr":
+        return "---\n\n";
+      case "a": {
+        const href = el.getAttribute("href") ?? "";
+        return href ? `[${inner}](${href})` : inner;
+      }
       case "p":
         return `${inner.trim()}\n\n`;
       default:
@@ -104,7 +162,7 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
         lowlight
       })
     ],
-    content: plainMarked.parse(value || "", { async: false }),
+    content: markdownToRichHtml(value),
     editorProps: {
       attributes: {
         class:
@@ -118,7 +176,7 @@ export function EditorBlock({ value, onChange }: EditorBlockProps) {
 
   useEffect(() => {
     if (!editor || mode === "rich") return;
-    const nextHtml = plainMarked.parse(value || "", { async: false });
+    const nextHtml = markdownToRichHtml(value);
     if (editor.getHTML() !== nextHtml) {
       editor.commands.setContent(nextHtml, { emitUpdate: false });
     }

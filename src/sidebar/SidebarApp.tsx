@@ -5,7 +5,8 @@ import {
   FileDown,
   Loader2,
   Minimize2,
-  Sparkles
+  Sparkles,
+  X
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -64,6 +65,8 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
   lectureRef.current = lecture;
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+  const isGeneratingRef = useRef(isGenerating);
+  isGeneratingRef.current = isGenerating;
   const activeVideoIdRef = useRef<string | null>(activeVideoId);
   activeVideoIdRef.current = activeVideoId;
 
@@ -197,7 +200,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
 
   const handleManualSnap = useCallback(async () => {
     const targetVideoId = activeVideoIdRef.current;
-    if (!targetVideoId) return;
+    if (!targetVideoId || isGeneratingRef.current) return;
     setErrorMsg(null);
     updateSidebarOpen(true);
 
@@ -355,6 +358,10 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
 
   const handleExportPdf = async () => {
     if (!activeVideoId) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     if (lectureRef.current) {
       await persistLecture({ ...lectureRef.current, updatedAt: Date.now() });
     }
@@ -504,7 +511,7 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
           <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-              <div>
+              <div className="min-w-0 flex-1">
                 <p className="font-semibold text-amber-100">
                   Gemini API key required
                 </p>
@@ -514,13 +521,29 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
                   click Auto-Generate again.
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setMissingApiKey(false)}
+                aria-label="Dismiss API key prompt"
+                className="shrink-0 rounded p-0.5 text-amber-300/80 hover:bg-amber-500/20 hover:text-amber-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         )}
 
         {errorMsg && (
-          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-            {errorMsg}
+          <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <span className="min-w-0 flex-1">{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 rounded p-0.5 text-rose-300/80 hover:bg-rose-500/20 hover:text-rose-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 

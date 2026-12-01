@@ -161,7 +161,7 @@ function NotesApp() {
       </header>
 
       <main className="mx-auto max-w-4xl px-6 py-8">
-        <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <section className="qwerty-print-section mb-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
             <BookOpen className="h-4 w-4" />
             Qwerty Study Guide

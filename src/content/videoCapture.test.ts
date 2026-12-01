@@ -102,4 +102,50 @@ describe("videoCapture utilities", () => {
     expect(mockVideo.muted).toBe(false);
     expect(mockVideo.play).toHaveBeenCalledTimes(1);
   });
+
+  it("falls back after 5-second seeked timeout and restores paused state when video stalls", async () => {
+    vi.useFakeTimers();
+
+    const mockVideo = {
+      currentTime: 45,
+      duration: 600,
+      readyState: 2,
+      muted: false,
+      paused: true,
+      videoWidth: 0,
+      videoHeight: 0,
+      pause: vi.fn(),
+      play: vi.fn(async () => {}),
+      addEventListener: vi.fn(), // Never fires "seeked"
+      removeEventListener: vi.fn()
+    };
+
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => mockVideo),
+      createElement: vi.fn()
+    });
+
+    const sections: LectureSection[] = [
+      {
+        id: "s-stall",
+        timestampSeconds: 200,
+        timestampLabel: "03:20",
+        topic: "Stalled Frame",
+        notesMarkdown: "Should survive buffering stall",
+        questions: []
+      }
+    ];
+
+    const promise = captureAllSections(sections, vi.fn());
+    await vi.advanceTimersByTimeAsync(8000);
+    const result = await promise;
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.topic).toBe("Stalled Frame");
+    expect(result[0]?.screenshotDataUrl).toBeUndefined();
+    expect(mockVideo.currentTime).toBe(45);
+    expect(mockVideo.muted).toBe(false);
+    expect(mockVideo.play).not.toHaveBeenCalled();
+    expect(mockVideo.pause).toHaveBeenCalled();
+  });
 });

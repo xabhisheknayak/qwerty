@@ -95,6 +95,7 @@ function mountQwerty(): void {
   const reactRoot: Root = createRoot(appRootEl);
 
   const renderForCurrentRoute = () => {
+    attachHostToActiveRoot(host);
     const isWatchPage = window.location.pathname === "/watch";
     const videoId = isWatchPage ? getVideoId() : null;
     reactRoot.render(
@@ -106,9 +107,12 @@ function mountQwerty(): void {
 
   renderForCurrentRoute();
 
-  document.addEventListener("fullscreenchange", () => {
+  const handleFullscreenChange = () => {
     attachHostToActiveRoot(host);
-  });
+  };
+
+  document.addEventListener("fullscreenchange", handleFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
 
   window.addEventListener("yt-navigate-finish", renderForCurrentRoute);
   window.addEventListener("popstate", renderForCurrentRoute);
