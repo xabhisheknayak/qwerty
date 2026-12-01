@@ -26,34 +26,51 @@ async function readSettings(): Promise<QwertySettings> {
   };
 }
 
+type AnalyzeMessage = Extract<ChromeMessage, { type: "ANALYZE_VIDEO" }>;
+
+type AnalyzePortEvent =
+  | { type: "PROGRESS"; msg: string; pct: number }
+  | { type: "PING" }
+  | { type: "RESULT"; response: MessageResponse<unknown> };
+
+async function runAnalyzeVideo(
+  message: AnalyzeMessage,
+  onProgress?: (msg: string, pct: number) => void,
+  signal?: AbortSignal
+): Promise<MessageResponse<unknown>> {
+  const settings = await readSettings();
+  const analyzed = await analyzeLectureVideo(
+    message.videoUrl,
+    settings.apiKey,
+    settings.model,
+    {
+      videoDurationSeconds: message.videoDurationSeconds,
+      chapters: message.chapters,
+      onProgress,
+      signal
+    }
+  );
+  const fallbackTitle = message.videoTitle?.trim();
+  const videoTitle =
+    analyzed.videoTitle === "Untitled Lecture" && fallbackTitle
+      ? fallbackTitle
+      : analyzed.videoTitle;
+
+  return {
+    ok: true,
+    data: {
+      ...analyzed,
+      videoTitle
+    }
+  };
+}
+
 async function handleRuntimeMessage(
   message: ChromeMessage
 ): Promise<MessageResponse<unknown>> {
   switch (message.type) {
     case "ANALYZE_VIDEO": {
-      const settings = await readSettings();
-      const analyzed = await analyzeLectureVideo(
-        message.videoUrl,
-        settings.apiKey,
-        settings.model,
-        {
-          videoDurationSeconds: message.videoDurationSeconds,
-          chapters: message.chapters
-        }
-      );
-      const fallbackTitle = message.videoTitle?.trim();
-      const videoTitle =
-        analyzed.videoTitle === "Untitled Lecture" && fallbackTitle
-          ? fallbackTitle
-          : analyzed.videoTitle;
-
-      return {
-        ok: true,
-        data: {
-          ...analyzed,
-          videoTitle
-        }
-      };
+      return runAnalyzeVideo(message);
     }
 
     case "OPEN_PDF_EXPORT": {
@@ -99,17 +116,104 @@ chrome.runtime.onMessage.addListener(
     }
 
     handleRuntimeMessage(message)
-      .then(sendResponse)
+      .then((res) => {
+        try {
+          sendResponse(res);
+        } catch {
+          // Port may have closed before response completed.
+        }
+      })
       .catch((err: unknown) => {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : String(err)
-        });
+        try {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          });
+        } catch {
+          // Port may have closed before response completed.
+        }
       });
 
     return true;
   }
 );
+
+chrome.runtime.onConnect?.addListener((port) => {
+  if (port.name !== "qwerty-analyze") {
+    return;
+  }
+
+  let disconnected = false;
+  let started = false;
+  const controller = new AbortController();
+
+  const safePost = (payload: AnalyzePortEvent) => {
+    if (disconnected) return;
+    try {
+      port.postMessage(payload);
+    } catch {
+      disconnected = true;
+    }
+  };
+
+  // Keep the MV3 service worker awake during long multimodal Gemini calls.
+  const keepAliveTimer = setInterval(() => {
+    if (disconnected) return;
+    try {
+      chrome.runtime.getPlatformInfo?.(() => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // Ignore if unavailable.
+    }
+    safePost({ type: "PING" });
+  }, 20_000);
+
+  const cleanup = () => {
+    clearInterval(keepAliveTimer);
+  };
+
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+    controller.abort();
+    cleanup();
+  });
+
+  port.onMessage.addListener((message: ChromeMessage) => {
+    if (started || !message || message.type !== "ANALYZE_VIDEO") {
+      return;
+    }
+    started = true;
+
+    void runAnalyzeVideo(
+      message,
+      (msg, pct) => safePost({ type: "PROGRESS", msg, pct }),
+      controller.signal
+    )
+      .then((response) => {
+        safePost({ type: "RESULT", response });
+      })
+      .catch((err: unknown) => {
+        safePost({
+          type: "RESULT",
+          response: {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        });
+      })
+      .finally(() => {
+        cleanup();
+        if (!disconnected) {
+          try {
+            port.disconnect();
+          } catch {
+            // Already disconnected.
+          }
+        }
+      });
+  });
+});
 
 chrome.commands.onCommand.addListener((command) => {
   if (command !== "manual-snap") return;

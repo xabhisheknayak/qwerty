@@ -31,6 +31,73 @@ async function sendRuntimeMessage<T>(
   return chrome.runtime.sendMessage(message) as Promise<MessageResponse<T>>;
 }
 
+type AnalyzePortEvent =
+  | { type: "PROGRESS"; msg: string; pct: number }
+  | { type: "PING" }
+  | { type: "RESULT"; response: MessageResponse<AnalyzedPayload> };
+
+async function analyzeVideoViaPort(
+  message: Extract<ChromeMessage, { type: "ANALYZE_VIDEO" }>,
+  onProgress: (msg: string, pct: number) => void
+): Promise<MessageResponse<AnalyzedPayload>> {
+  if (typeof chrome.runtime?.connect !== "function") {
+    return sendRuntimeMessage<AnalyzedPayload>(message);
+  }
+
+  return new Promise<MessageResponse<AnalyzedPayload>>((resolve) => {
+    let settled = false;
+    let port: chrome.runtime.Port;
+    try {
+      port = chrome.runtime.connect({ name: "qwerty-analyze" });
+    } catch {
+      void sendRuntimeMessage<AnalyzedPayload>(message).then(resolve);
+      return;
+    }
+
+    const finish = (response: MessageResponse<AnalyzedPayload>) => {
+      if (settled) return;
+      settled = true;
+      try {
+        port.disconnect();
+      } catch {
+        // Ignore already disconnected port.
+      }
+      resolve(response);
+    };
+
+    port.onMessage.addListener((event: AnalyzePortEvent) => {
+      if (!event || typeof event.type !== "string") return;
+      if (event.type === "PROGRESS") {
+        onProgress(event.msg, event.pct);
+      } else if (event.type === "RESULT") {
+        finish(event.response);
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      const runtimeErr = chrome.runtime?.lastError?.message;
+      finish({
+        ok: false,
+        error:
+          runtimeErr ||
+          "Connection to Qwerty background service was interrupted. Please try again."
+      });
+    });
+
+    try {
+      port.postMessage(message);
+    } catch (err) {
+      finish({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to start video analysis in background."
+      });
+    }
+  });
+}
+
 function getPageTitle(): string {
   const h1 = document.querySelector<HTMLElement>(
     "h1.ytd-watch-metadata yt-formatted-string, #above-the-fold #title yt-formatted-string, h1.title yt-formatted-string"
@@ -324,13 +391,21 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
       const videoUrl = `https://www.youtube.com/watch?v=${targetVideoId}`;
       const videoDurationSeconds = capture.getVideoDurationSeconds?.() ?? undefined;
       const chapters = capture.getVideoChapters?.() ?? [];
-      const res = await sendRuntimeMessage<AnalyzedPayload>({
-        type: "ANALYZE_VIDEO",
-        videoUrl,
-        videoTitle: getPageTitle(),
-        videoDurationSeconds,
-        chapters: chapters.length > 0 ? chapters : undefined
-      });
+      const res = await analyzeVideoViaPort(
+        {
+          type: "ANALYZE_VIDEO",
+          videoUrl,
+          videoTitle: getPageTitle(),
+          videoDurationSeconds,
+          chapters: chapters.length > 0 ? chapters : undefined
+        },
+        (msg, pct) => {
+          if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {
+            return;
+          }
+          setProgress({ msg, pct: Math.min(24, Math.max(8, Math.round(pct))) });
+        }
+      );
 
       if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {
         return;

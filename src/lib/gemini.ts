@@ -24,9 +24,12 @@ const NON_LECTURE_MODEL_PATTERN =
   /(embedding|imagen|veo|aqa|tts|robotics|computer-use|native-audio|dialog|bisect)/i;
 
 const PRE_TRANSITION_OFFSET_SECONDS = 0.5;
-const LONG_VIDEO_CHUNK_THRESHOLD_SECONDS = 900;
-const DEFAULT_CHUNK_SECONDS = 600;
-const MAX_CHUNKS = 8;
+const LONG_VIDEO_CHUNK_THRESHOLD_SECONDS = 1800;
+const DEFAULT_CHUNK_SECONDS = 1200;
+const MAX_CHUNKS = 4;
+const CHUNK_CONCURRENCY = 3;
+const DEFAULT_REQUEST_TIMEOUT_MS = 90_000;
+const MAX_DISCOVERED_FALLBACK_MODELS = 2;
 
 const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker and textbook author analyzing a YouTube lecture video.
 Watch the lecture carefully and produce comprehensive, self-contained study notes with accurately matched visual screenshot timestamps so a student can master the material from these notes and screenshots WITHOUT watching the video.
@@ -42,13 +45,11 @@ CRITICAL TIMESTAMP & SCREENSHOT TIMING RULES (Zero Drift, Exact Visual Match):
 - NEVER pick "screenshotTime" while the board is still blank/incomplete, during a transition/fade, after the board has been cleared, or on a talking-head frame when a visual slide/board/code frame exists inside [topicStartTime, topicEndTime].
 - If a single topic uses multiple distinct slides, board pages, diagrams, code screens, or worked examples, split it into separate sections—one per distinct visual screen—so EVERY key visual has its own accurately matched screenshot and detailed notes.
 
-DETAILED SELF-CONTAINED NOTES RULE (No Need to Watch the Video):
-- Do NOT write brief outlines or high-level bullet summaries.
-- In "notesMarkdown", write thorough, well-structured, textbook-quality notes capturing EVERY concept, intuition, verbal explanation, analogy, definition, theorem, formula, derivation step, code snippet, diagram walkthrough, edge case, and takeaway taught in that segment:
-  - Explain the core idea and "why" behind it clearly in full sentences/paragraphs and structured bullet points.
-  - Explain what is visible on the board/slide/diagram/code in the captured screenshot so the screenshot and written notes complement each other directly.
-  - Write all equations in LaTeX ($...$ inline, $$...$$ block), explicitly defining every variable, symbol, unit, and assumption, and showing ALL intermediate derivation/algebra steps without skipping steps.
-  - Include complete, runnable fenced code blocks (with language tag) for any code shown, explaining inputs, outputs, parameters, and complexity.
+DETAILED SELF-CONTAINED NOTES RULE (High-Signal, Dense & Complete — No Need to Watch the Video):
+- Write crisp, information-dense, textbook-quality notes—avoid fluff or repetition—so every concept, intuition, definition, theorem, formula, derivation step, code snippet, visual walkthrough, edge case, and takeaway is captured cleanly:
+  - Explain what is shown in the captured screenshot (board/slide/diagram/code) and how it connects to the teacher's verbal explanation.
+  - Render all equations in LaTeX ($...$ inline, $$...$$ block), defining every variable/condition and showing key intermediate derivation steps.
+  - Include runnable fenced code blocks (with language tag) for any code shown, noting inputs, outputs, and complexity.
   - Highlight caveats, common mistakes, and exam/interview insights mentioned by the instructor.
 
 Return ONLY valid JSON matching this exact shape:
@@ -135,6 +136,12 @@ export interface AnalyzeLectureOptions {
   videoDurationSeconds?: number;
   /** Ground-truth YouTube chapter markers extracted from the watch page DOM. */
   chapters?: VideoChapter[];
+  /** Optional progress callback for streaming status updates during long analyses. */
+  onProgress?: (msg: string, pct: number) => void;
+  /** Optional AbortSignal to cancel in-flight requests if the user navigates away. */
+  signal?: AbortSignal;
+  /** Per-request timeout in ms (default: 90000). */
+  requestTimeoutMs?: number;
 }
 
 function createSectionId(index: number): string {
@@ -1227,8 +1234,14 @@ async function requestGenerateContent(
   trimmedKey: string,
   modelId: string,
   minimalConfig: boolean,
-  segment: VideoSegmentRequest = {}
+  segment: VideoSegmentRequest = {},
+  signal?: AbortSignal,
+  requestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
 ): Promise<SingleAttemptResult | SingleAttemptError> {
+  if (signal?.aborted) {
+    throw new Error("Lecture analysis was cancelled.");
+  }
+
   const endpoint =
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
 
@@ -1245,10 +1258,21 @@ async function requestGenerateContent(
     };
   }
 
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(5_000, requestTimeoutMs));
+
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: "POST",
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json"
       },
@@ -1262,15 +1286,25 @@ async function requestGenerateContent(
       })
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    if (signal?.aborted) {
+      throw new Error("Lecture analysis was cancelled.");
+    }
+    const msg = timedOut
+      ? `Request timed out after ${Math.round(requestTimeoutMs / 1000)}s`
+      : err instanceof Error
+        ? err.message
+        : String(err);
     return {
       kind: "error",
-      status: 0,
+      status: timedOut ? 504 : 0,
       apiMessage: msg,
       mappedError: `Network request to Gemini failed: ${msg}`,
       retryable: true,
-      fallbackEligible: false
+      fallbackEligible: timedOut
     };
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onParentAbort);
   }
 
   if (!response) {
@@ -1309,7 +1343,15 @@ async function requestGenerateContent(
       };
     }
     if (!minimalConfig && isConfigCompatibilityError(response.status, apiMessage)) {
-      return requestGenerateContent(trimmedUrl, trimmedKey, modelId, true, segment);
+      return requestGenerateContent(
+        trimmedUrl,
+        trimmedKey,
+        modelId,
+        true,
+        segment,
+        signal,
+        requestTimeoutMs
+      );
     }
     return {
       kind: "error",
@@ -1369,19 +1411,16 @@ async function requestGenerateContent(
 function buildVideoChunks(
   totalDurationSeconds: number
 ): Array<{ startSeconds: number; endSeconds: number }> {
-  const chunkSize =
-    totalDurationSeconds > DEFAULT_CHUNK_SECONDS * MAX_CHUNKS
-      ? Math.ceil(totalDurationSeconds / MAX_CHUNKS)
-      : DEFAULT_CHUNK_SECONDS;
+  const chunkCount = Math.min(
+    MAX_CHUNKS,
+    Math.max(1, Math.ceil(totalDurationSeconds / DEFAULT_CHUNK_SECONDS))
+  );
+  const evenChunkSize = Math.ceil(totalDurationSeconds / chunkCount);
 
   const chunks: Array<{ startSeconds: number; endSeconds: number }> = [];
   let cursor = 0;
   while (cursor < totalDurationSeconds) {
-    const nextEnd = Math.min(totalDurationSeconds, cursor + chunkSize);
-    if (totalDurationSeconds - nextEnd > 0 && totalDurationSeconds - nextEnd < 120) {
-      chunks.push({ startSeconds: cursor, endSeconds: totalDurationSeconds });
-      break;
-    }
+    const nextEnd = Math.min(totalDurationSeconds, cursor + evenChunkSize);
     chunks.push({ startSeconds: cursor, endSeconds: nextEnd });
     cursor = nextEnd;
   }
@@ -1448,7 +1487,10 @@ async function analyzeSegmentWithFallbacks(
   maxRetries: number,
   delayFn: (attempt: number) => number,
   discoverOnFailure: boolean,
-  segment: VideoSegmentRequest
+  segment: VideoSegmentRequest,
+  signal?: AbortSignal,
+  requestTimeoutMs?: number,
+  onStatus?: (msg: string) => void
 ): Promise<{
   lecture: Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt">;
   usedModel: string;
@@ -1469,7 +1511,9 @@ async function analyzeSegmentWithFallbacks(
         trimmedKey,
         candidateModel,
         false,
-        segment
+        segment,
+        signal,
+        requestTimeoutMs
       );
       if (result.kind === "success") {
         return result;
@@ -1490,6 +1534,7 @@ async function analyzeSegmentWithFallbacks(
         throw new Error(result.mappedError);
       }
       if (result.retryable && attempt < maxRetries) {
+        onStatus?.(`Retrying ${candidateModel}...`);
         await sleep(delayFn(attempt));
         continue;
       }
@@ -1517,13 +1562,17 @@ async function analyzeSegmentWithFallbacks(
     if (!outcome.fallbackEligible) {
       throw new Error(outcome.mappedError);
     }
+    onStatus?.(`${candidateModel} busy/unavailable, trying fallback model...`);
   }
 
   if (discoverOnFailure && lastRealError?.fallbackEligible) {
     try {
       const liveModels = await listAvailableGeminiModels(trimmedKey);
+      let discoveredAttempts = 0;
       for (const live of liveModels) {
         if (triedModels.has(live.id)) continue;
+        if (discoveredAttempts >= MAX_DISCOVERED_FALLBACK_MODELS) break;
+        discoveredAttempts += 1;
         const outcome = await tryCandidate(live.id, lastRealError);
         if (outcome.kind === "success") {
           return { lecture: outcome.lecture, usedModel: live.id };
@@ -1543,7 +1592,7 @@ async function analyzeSegmentWithFallbacks(
 /**
  * Calls Google Gemini generateContent with a YouTube URL to extract structured lecture notes.
  * Automatically retries transient 5xx/503 spikes, falls back across working models, and
- * chunks long lectures (>15 min) with video_metadata offsets to eliminate timestamp drift.
+ * chunks very long lectures (>30 min) in parallel with video_metadata offsets.
  */
 export async function analyzeLectureVideo(
   youtubeUrl: string,
@@ -1563,7 +1612,7 @@ export async function analyzeLectureVideo(
 
   const primaryModel = normalizeModelId(model) || DEFAULT_MODEL;
   const fallbackPool = options.fallbackModels ?? [...DEFAULT_FALLBACK_MODELS];
-  let candidateModels = Array.from(
+  const candidateModels = Array.from(
     new Set([primaryModel, ...fallbackPool.map(normalizeModelId).filter(Boolean)])
   );
 
@@ -1572,6 +1621,9 @@ export async function analyzeLectureVideo(
   const discoverOnFailure = options.discoverModelsOnFailure ?? true;
   const duration = options.videoDurationSeconds;
   const chapters = options.chapters;
+  const onProgress = options.onProgress;
+  const signal = options.signal;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
   if (
     typeof duration === "number" &&
@@ -1579,76 +1631,110 @@ export async function analyzeLectureVideo(
     duration > LONG_VIDEO_CHUNK_THRESHOLD_SECONDS
   ) {
     const chunks = buildVideoChunks(duration);
-    const mergedSections: LectureSection[] = [];
-    const summaries: string[] = [];
-    let resolvedTitle = "Untitled Lecture";
+    onProgress?.(
+      `Analyzing ${chunks.length} lecture segments in parallel with ${primaryModel}...`,
+      10
+    );
+
+    const chunkResults = new Array<Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt"> | null>(
+      chunks.length
+    ).fill(null);
+    let completedCount = 0;
     let videoMetadataRejected = false;
+    let nextIndex = 0;
 
-    for (const chunk of chunks) {
-      try {
-        const { lecture, usedModel } = await analyzeSegmentWithFallbacks(
-          trimmedUrl,
-          trimmedKey,
-          candidateModels,
-          maxRetries,
-          delayFn,
-          discoverOnFailure,
-          {
-            videoDurationSeconds: duration,
-            chapters,
-            chunkStartSeconds: chunk.startSeconds,
-            chunkEndSeconds: chunk.endSeconds
+    const worker = async () => {
+      while (nextIndex < chunks.length && !videoMetadataRejected && !signal?.aborted) {
+        const idx = nextIndex++;
+        const chunk = chunks[idx]!;
+        try {
+          const { lecture } = await analyzeSegmentWithFallbacks(
+            trimmedUrl,
+            trimmedKey,
+            candidateModels,
+            maxRetries,
+            delayFn,
+            discoverOnFailure,
+            {
+              videoDurationSeconds: duration,
+              chapters,
+              chunkStartSeconds: chunk.startSeconds,
+              chunkEndSeconds: chunk.endSeconds
+            },
+            signal,
+            requestTimeoutMs
+          );
+
+          chunkResults[idx] = {
+            ...lecture,
+            sections: shiftChunkSectionsIfRelative(
+              lecture.sections,
+              chunk.startSeconds,
+              chunk.endSeconds,
+              duration
+            )
+          };
+          completedCount += 1;
+          onProgress?.(
+            `Analyzed segment ${completedCount}/${chunks.length}...`,
+            10 + Math.round((completedCount / chunks.length) * 14)
+          );
+        } catch (err) {
+          if (
+            (err as Error & { isVideoMetadataUnsupported?: boolean })
+              ?.isVideoMetadataUnsupported
+          ) {
+            videoMetadataRejected = true;
+            return;
           }
-        );
+          if (
+            err instanceof Error &&
+            err.message.includes("did not detect any lecture sections") &&
+            chunks.length > 1
+          ) {
+            completedCount += 1;
+            continue;
+          }
+          throw err;
+        }
+      }
+    };
 
-        // Prefer the model that succeeded for subsequent chunks to keep latency/formatting consistent.
-        candidateModels = [usedModel, ...candidateModels.filter((m) => m !== usedModel)];
+    const workerCount = Math.min(CHUNK_CONCURRENCY, chunks.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
+    if (!videoMetadataRejected) {
+      const mergedSections: LectureSection[] = [];
+      const summaries: string[] = [];
+      let resolvedTitle = "Untitled Lecture";
+
+      for (const res of chunkResults) {
+        if (!res) continue;
         if (
           resolvedTitle === "Untitled Lecture" &&
-          lecture.videoTitle &&
-          lecture.videoTitle !== "Untitled Lecture"
+          res.videoTitle &&
+          res.videoTitle !== "Untitled Lecture"
         ) {
-          resolvedTitle = lecture.videoTitle;
+          resolvedTitle = res.videoTitle;
         }
-        if (lecture.summary) {
-          summaries.push(lecture.summary);
+        if (res.summary) {
+          summaries.push(res.summary);
         }
-
-        const normalizedSections = shiftChunkSectionsIfRelative(
-          lecture.sections,
-          chunk.startSeconds,
-          chunk.endSeconds,
-          duration
-        );
-        mergedSections.push(...normalizedSections);
-      } catch (err) {
-        if ((err as Error & { isVideoMetadataUnsupported?: boolean })?.isVideoMetadataUnsupported) {
-          videoMetadataRejected = true;
-          break;
-        }
-        // If one chunk had no lecture sections (e.g. silent intro/outro), continue as long as others succeed.
-        if (
-          err instanceof Error &&
-          err.message.includes("did not detect any lecture sections") &&
-          chunks.length > 1
-        ) {
-          continue;
-        }
-        throw err;
+        mergedSections.push(...res.sections);
       }
-    }
 
-    if (!videoMetadataRejected && mergedSections.length > 0) {
-      const uniqueSummaries = Array.from(new Set(summaries));
-      return {
-        videoTitle: resolvedTitle,
-        summary: uniqueSummaries.slice(0, 3).join(" "),
-        sections: deduplicateMergedSections(mergedSections)
-      };
+      if (mergedSections.length > 0) {
+        const uniqueSummaries = Array.from(new Set(summaries));
+        return {
+          videoTitle: resolvedTitle,
+          summary: uniqueSummaries.slice(0, 3).join(" "),
+          sections: deduplicateMergedSections(mergedSections)
+        };
+      }
     }
   }
 
+  onProgress?.(`Analyzing lecture with ${primaryModel}...`, 12);
   const { lecture } = await analyzeSegmentWithFallbacks(
     trimmedUrl,
     trimmedKey,
@@ -1659,7 +1745,10 @@ export async function analyzeLectureVideo(
     {
       videoDurationSeconds: duration,
       chapters
-    }
+    },
+    signal,
+    requestTimeoutMs,
+    (statusMsg) => onProgress?.(statusMsg, 16)
   );
   return lecture;
 }

@@ -12,6 +12,7 @@ type CommandListener = (command: string) => void;
 
 describe("background service worker", () => {
   let runtimeListener: RuntimeListener | undefined;
+  let connectListener: ((port: unknown) => void) | undefined;
   let commandListener: CommandListener | undefined;
   const mockCreateTab = vi.fn(async () => ({ id: 99 }));
   const mockSendTabMessage = vi.fn(async () => ({ ok: true }));
@@ -27,6 +28,7 @@ describe("background service worker", () => {
   beforeEach(async () => {
     vi.resetModules();
     runtimeListener = undefined;
+    connectListener = undefined;
     commandListener = undefined;
     mockCreateTab.mockClear();
     mockSendTabMessage.mockClear();
@@ -49,6 +51,11 @@ describe("background service worker", () => {
         onMessage: {
           addListener: (fn: RuntimeListener) => {
             runtimeListener = fn;
+          }
+        },
+        onConnect: {
+          addListener: (fn: (port: unknown) => void) => {
+            connectListener = fn;
           }
         }
       },
@@ -153,6 +160,87 @@ describe("background service worker", () => {
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.error).toContain("MISSING_API_KEY");
+    }
+  });
+
+  it("streams ANALYZE_VIDEO progress and result over the long-lived qwerty-analyze port", async () => {
+    expect(connectListener).toBeDefined();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        videoTitle: "Port Stream Lecture",
+                        summary: "Summary",
+                        sections: [
+                          {
+                            topicStartTime: "00:10",
+                            topicEndTime: "01:00",
+                            screenshotTime: "00:50",
+                            topic: "Topic A",
+                            notesMarkdown: "Notes A",
+                            questions: []
+                          }
+                        ]
+                      })
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      )
+    );
+
+    const postedEvents: unknown[] = [];
+    let portMsgHandler: ((msg: ChromeMessage) => void) | undefined;
+    let resolveResult: (() => void) | undefined;
+    const resultPromise = new Promise<void>((resolve) => {
+      resolveResult = resolve;
+    });
+
+    const mockPort = {
+      name: "qwerty-analyze",
+      postMessage: vi.fn((payload: { type?: string }) => {
+        postedEvents.push(payload);
+        if (payload?.type === "RESULT") {
+          resolveResult?.();
+        }
+      }),
+      disconnect: vi.fn(),
+      onMessage: {
+        addListener: (fn: (msg: ChromeMessage) => void) => {
+          portMsgHandler = fn;
+        }
+      },
+      onDisconnect: {
+        addListener: vi.fn()
+      }
+    };
+
+    connectListener!(mockPort);
+    expect(portMsgHandler).toBeDefined();
+    portMsgHandler!({
+      type: "ANALYZE_VIDEO",
+      videoUrl: "https://www.youtube.com/watch?v=portvid"
+    });
+
+    await resultPromise;
+    const resultEvent = postedEvents.find(
+      (e): e is { type: "RESULT"; response: MessageResponse<{ videoTitle: string }> } =>
+        Boolean(e && typeof e === "object" && (e as { type?: string }).type === "RESULT")
+    );
+    expect(resultEvent?.response.ok).toBe(true);
+    if (resultEvent?.response.ok) {
+      expect(resultEvent.response.data.videoTitle).toBe("Port Stream Lecture");
     }
   });
 });
