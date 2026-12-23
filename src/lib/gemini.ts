@@ -24,11 +24,11 @@ const NON_LECTURE_MODEL_PATTERN =
   /(embedding|imagen|veo|aqa|tts|robotics|computer-use|native-audio|dialog|bisect)/i;
 
 const PRE_TRANSITION_OFFSET_SECONDS = 0.5;
-const LONG_VIDEO_CHUNK_THRESHOLD_SECONDS = 1800;
-const DEFAULT_CHUNK_SECONDS = 1200;
-const MAX_CHUNKS = 4;
-const CHUNK_CONCURRENCY = 2;
-const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+const LONG_VIDEO_CHUNK_THRESHOLD_SECONDS = 600;
+const DEFAULT_CHUNK_SECONDS = 600;
+const MAX_CHUNKS = 36;
+const CHUNK_CONCURRENCY = 4;
+const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
 const MAX_DISCOVERED_FALLBACK_MODELS = 2;
 
 const LECTURE_ANALYSIS_PROMPT = `You are an expert academic note-taker and textbook author analyzing a YouTube lecture video.
@@ -138,6 +138,8 @@ export interface AnalyzeLectureOptions {
   chapters?: VideoChapter[];
   /** Optional progress callback for streaming status updates during long analyses. */
   onProgress?: (msg: string, pct: number) => void;
+  /** Called with merged sections so far each time a chunk finishes (live notes). */
+  onPartial?: (partial: Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt">) => void;
   /** Optional AbortSignal to cancel in-flight requests if the user navigates away. */
   signal?: AbortSignal;
   /** Per-request timeout in ms (default: 90000). */
@@ -1692,6 +1694,16 @@ export async function analyzeLectureVideo(
             `Analyzed segment ${completedCount}/${chunks.length}...`,
             10 + Math.round((completedCount / chunks.length) * 14)
           );
+          if (options.onPartial) {
+            const done = chunkResults.filter(Boolean) as Array<
+              Omit<LectureRecord, "videoId" | "videoUrl" | "updatedAt">
+            >;
+            options.onPartial({
+              videoTitle: done.find((d) => d.videoTitle)?.videoTitle ?? "Untitled Lecture",
+              summary: done.map((d) => d.summary).filter(Boolean).slice(0, 3).join(" "),
+              sections: deduplicateMergedSections(done.flatMap((d) => d.sections))
+            });
+          }
         } catch (err) {
           if (
             (err as Error & { isVideoMetadataUnsupported?: boolean })

@@ -101,7 +101,7 @@ function PopupApp() {
       const storedKey = typeof stored.apiKey === "string" ? stored.apiKey : "";
       const rawStoredModel =
         typeof stored.model === "string" && stored.model.trim()
-          ? stored.model.trim().replace(/^models\//i, "")
+          ? stored.model.trim().replace(/^models\//i, "").replace(/^gemini-4-argon$/i, "gemini-4-carbon")
           : DEFAULT_MODEL;
       const storedModel = rawStoredModel || DEFAULT_MODEL;
 
@@ -129,7 +129,7 @@ function PopupApp() {
 
   const effectiveModel =
     selectedPreset === CUSTOM_SENTINEL
-      ? customModel.trim().replace(/^models\//i, "") || DEFAULT_MODEL
+      ? customModel.trim().replace(/^models\//i, "").replace(/^gemini-4-argon$/i, "gemini-4-carbon") || DEFAULT_MODEL
       : selectedPreset;
 
   const handleFetchModels = async () => {

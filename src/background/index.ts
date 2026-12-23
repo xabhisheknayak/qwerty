@@ -16,7 +16,7 @@ async function readSettings(): Promise<QwertySettings> {
 
   const rawModel =
     typeof stored.model === "string" && stored.model.trim()
-      ? stored.model.trim().replace(/^models\//i, "")
+      ? stored.model.trim().replace(/^models\//i, "").replace(/^gemini-4-argon$/i, "gemini-4-carbon")
       : DEFAULT_MODEL;
 
   return {
@@ -30,13 +30,15 @@ type AnalyzeMessage = Extract<ChromeMessage, { type: "ANALYZE_VIDEO" }>;
 
 type AnalyzePortEvent =
   | { type: "PROGRESS"; msg: string; pct: number }
+  | { type: "PARTIAL"; data: unknown }
   | { type: "PING" }
   | { type: "RESULT"; response: MessageResponse<unknown> };
 
 async function runAnalyzeVideo(
   message: AnalyzeMessage,
   onProgress?: (msg: string, pct: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onPartial?: (data: unknown) => void
 ): Promise<MessageResponse<unknown>> {
   const settings = await readSettings();
   const analyzed = await analyzeLectureVideo(
@@ -47,7 +49,8 @@ async function runAnalyzeVideo(
       videoDurationSeconds: message.videoDurationSeconds,
       chapters: message.chapters,
       onProgress,
-      signal
+      signal,
+      onPartial
     }
   );
   const fallbackTitle = message.videoTitle?.trim();
@@ -188,7 +191,8 @@ chrome.runtime.onConnect?.addListener((port) => {
     void runAnalyzeVideo(
       message,
       (msg, pct) => safePost({ type: "PROGRESS", msg, pct }),
-      controller.signal
+      controller.signal,
+      (data) => safePost({ type: "PARTIAL", data })
     )
       .then((response) => {
         safePost({ type: "RESULT", response });

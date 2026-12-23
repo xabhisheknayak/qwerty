@@ -170,7 +170,7 @@ describe("gemini lecture analyzer", () => {
     expect(result.sections[1]?.timestampLabel).toBe("1:04:59");
   });
 
-  it("chunks long lectures (>30 min) in parallel with video_metadata offsets, normalizes relative timestamps, and falls back if unsupported", async () => {
+  it("chunks long lectures (>10 min) in parallel with video_metadata offsets, normalizes relative timestamps, and falls back if unsupported", async () => {
     const fetchMock = vi.fn().mockImplementation((_url, init) => {
       const parsedBody = JSON.parse(String(init?.body ?? "{}"));
       const startOffset = parsedBody?.contents?.[0]?.parts?.[0]?.video_metadata?.start_offset;
@@ -208,7 +208,7 @@ describe("gemini lecture analyzer", () => {
         );
       }
 
-      // Chunk 2 [1200s, 2400s] returns clip-relative 02:00 instead of 22:00 -> shifted to 1320s
+      // Chunk 2 [600s, 1200s] returns clip-relative 02:00 instead of 12:00 -> shifted to 720s
       return Promise.resolve(
         new Response(
           JSON.stringify({
@@ -248,8 +248,8 @@ describe("gemini lecture analyzer", () => {
       "valid-key",
       "gemini-3.8-flash",
       {
-        videoDurationSeconds: 2400,
-        chapters: [{ timestampSeconds: 1220, timestampLabel: "20:20", title: "Part 2 Chapter" }],
+        videoDurationSeconds: 1200,
+        chapters: [{ timestampSeconds: 620, timestampLabel: "10:20", title: "Part 2 Chapter" }],
         retryDelayMs: () => 0,
         discoverModelsOnFailure: false
       }
@@ -259,15 +259,15 @@ describe("gemini lecture analyzer", () => {
     const firstPayload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
     expect(firstPayload.contents[0].parts[0].video_metadata).toEqual({
       start_offset: "0s",
-      end_offset: "1200s"
+      end_offset: "600s"
     });
     const secondPayload = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
-    expect(secondPayload.contents[0].parts[1].text).toContain("20:20 — Part 2 Chapter");
+    expect(secondPayload.contents[0].parts[1].text).toContain("10:20 — Part 2 Chapter");
 
     expect(chunked.sections).toHaveLength(2);
     expect(chunked.sections[0]?.timestampSeconds).toBe(225);
-    expect(chunked.sections[1]?.timestampSeconds).toBe(1320);
-    expect(chunked.sections[1]?.timestampLabel).toBe("22:00");
+    expect(chunked.sections[1]?.timestampSeconds).toBe(720);
+    expect(chunked.sections[1]?.timestampLabel).toBe("12:00");
 
     // Fallback to single-pass if video_metadata is rejected with 400
     const fallbackMock = vi.fn().mockImplementation((_url, init) => {

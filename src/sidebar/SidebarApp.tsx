@@ -33,12 +33,14 @@ async function sendRuntimeMessage<T>(
 
 type AnalyzePortEvent =
   | { type: "PROGRESS"; msg: string; pct: number }
+  | { type: "PARTIAL"; data: AnalyzedPayload }
   | { type: "PING" }
   | { type: "RESULT"; response: MessageResponse<AnalyzedPayload> };
 
 async function analyzeVideoViaPort(
   message: Extract<ChromeMessage, { type: "ANALYZE_VIDEO" }>,
-  onProgress: (msg: string, pct: number) => void
+  onProgress: (msg: string, pct: number) => void,
+  onPartial?: (data: AnalyzedPayload) => void
 ): Promise<MessageResponse<AnalyzedPayload>> {
   if (typeof chrome.runtime?.connect !== "function") {
     return sendRuntimeMessage<AnalyzedPayload>(message);
@@ -69,6 +71,8 @@ async function analyzeVideoViaPort(
       if (!event || typeof event.type !== "string") return;
       if (event.type === "PROGRESS") {
         onProgress(event.msg, event.pct);
+      } else if (event.type === "PARTIAL") {
+        onPartial?.(event.data);
       } else if (event.type === "RESULT") {
         finish(event.response);
       }
@@ -404,6 +408,21 @@ export function SidebarApp({ capture, videoId: propVideoId }: SidebarAppProps) {
             return;
           }
           setProgress({ msg, pct: Math.min(24, Math.max(8, Math.round(pct))) });
+        },
+        (partial) => {
+          if (activeVideoIdRef.current !== targetVideoId || generationRunIdRef.current !== runId) {
+            return;
+          }
+          setLecture({
+            videoId: targetVideoId,
+            videoUrl,
+            videoTitle: partial.videoTitle || getPageTitle(),
+            summary: partial.summary,
+            sections: [...partial.sections].sort(
+              (a, b) => a.timestampSeconds - b.timestampSeconds
+            ),
+            updatedAt: Date.now()
+          });
         }
       );
 
